@@ -29,7 +29,7 @@ ADMIN_KEY = os.environ.get("API_KEY", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_PATH = os.environ.get("MODEL_PATH", os.path.join(HERE, "model.onnx"))
 TOKENIZER_PATH = os.environ.get("TOKENIZER_PATH", os.path.join(HERE, "spm.model"))
-MODEL_URL = os.environ.get("MODEL_URL", "https://github.com/tryoooooofff/EEA-api/releases/download/v95m/model95m.onnx")
+MODEL_URL = os.environ.get("MODEL_URL", "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-repair/model95m.onnx")
 KEYS_PATH = os.environ.get("KEYS_PATH", os.path.join(HERE, "keys.json"))
 MAX_KEYS = int(os.environ.get("MAX_USER_KEYS", "100"))
 MAX_NEW_TOKENS = int(os.environ.get("MAX_NEW_TOKENS", "128"))
@@ -368,7 +368,7 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
 <main>
   <header>
     <h1>Problem Solver</h1>
-    <span class="badge">95M · step 71,723 · int8</span>
+    <span class="badge">95M · repair-SFT · int8</span>
     <div class="spacer"></div>
     <select id="mode" title="推理模式">
       <option value="tool">Tool · 结构化+计算器</option>
