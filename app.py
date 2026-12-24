@@ -17,6 +17,7 @@ API_KEY = os.environ.get("API_KEY", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_PATH = os.environ.get("MODEL_PATH", os.path.join(HERE, "model.onnx"))
 TOKENIZER_PATH = os.environ.get("TOKENIZER_PATH", os.path.join(HERE, "spm.model"))
+MODEL_URL = os.environ.get("MODEL_URL", "https://github.com/tryoooooofff/EEA-api/releases/download/v1/model.onnx")
 MAX_NEW_TOKENS = int(os.environ.get("MAX_NEW_TOKENS", "128"))
 CTX_LEN = int(os.environ.get("CTX_LEN", "512"))
 BOS_ID = int(os.environ.get("BOS_ID", "3"))
@@ -27,8 +28,20 @@ _session = None
 _sp = None
 
 
+def ensure_model():
+    if os.path.exists(MODEL_PATH):
+        return
+    import urllib.request
+    tmp = MODEL_PATH + ".tmp"
+    print("downloading model from", MODEL_URL, flush=True)
+    urllib.request.urlretrieve(MODEL_URL, tmp)
+    os.replace(tmp, MODEL_PATH)
+    print("model downloaded:", os.path.getsize(MODEL_PATH), "bytes", flush=True)
+
+
 def init():
     global _session, _sp
+    ensure_model()
     if not os.path.exists(MODEL_PATH):
         raise RuntimeError("model not found: " + MODEL_PATH)
     if not os.path.exists(TOKENIZER_PATH):
