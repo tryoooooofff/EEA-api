@@ -181,11 +181,30 @@ def run_inference(prompt: str, mode: str = "tool", emit=None, max_tokens: int | 
 
     t_start = time.time()
     say({"type": "stage", "stage": "thinking", "label": "Thinking · 模型正在理解题意…"})
+    q_clean = prompt.strip().rstrip("？?").replace("=", "").replace("＝", "").strip()
+    if re.fullmatch(r"[0-9\s+\-*/().]+", q_clean) and re.search(r"[+\-*/]", q_clean):
+        say({"type": "delta", "text": "识别为纯算术表达式，直接调用计算器。"})
+        say({"type": "stage", "stage": "fetching_tool", "label": "Fetching tool · calculator"})
+        say({"type": "tool_call", "tool": "calculator", "expression": q_clean})
+        t_tool = time.time()
+        try:
+            res = safe_calc(q_clean)
+            ok, err = True, None
+        except Exception as e:
+            res, ok, err = None, False, str(e)[:120]
+        say({"type": "tool_result", "ok": ok, "result": res, "error": err, "ms": int((time.time()-t_tool)*1000)})
+        elapsed = int((time.time()-t_start)*1000)
+        say({"type": "final", "answer": str(res) if ok else err,
+             "trace": {"fields": {}, "expression": q_clean, "tool_result": res, "tool_error": err},
+             "usage": {"promptTokens": 0, "generatedTokens": 0, "elapsedMs": elapsed, "tokensPerSec": 0, "mode": "arithmetic"}})
+        return
     full_prompt = build_prompt(prompt, mode)
     prompt_ids = list(_sp.encode(full_prompt))
     ids = [BOS_ID] + prompt_ids
     input_name = _session.get_inputs()[0].name
     limit = max_tokens or MAX_NEW_TOKENS
+    if mode == "tool":
+        limit = min(limit, 64)
     limit = min(limit, max(1, CTX_LEN - len(ids)))
 
     prev_text = ""
