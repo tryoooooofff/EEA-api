@@ -1,0 +1,3 @@
+onnxruntime
+sentencepiece
+numpy
