@@ -27,6 +27,67 @@ _lock = threading.Lock()
 _session = None
 _sp = None
 
+HTML_PAGE = """<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EEA API Playground</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0f1115;color:#e6e6e6;display:flex;justify-content:center;padding:32px 16px}
+main{width:min(760px,100%)}
+h1{font-size:20px;margin:0 0 4px}
+p.sub{color:#8b93a1;margin:0 0 20px;font-size:13px}
+label{display:block;font-size:13px;color:#aab2c0;margin:14px 0 6px}
+input,textarea{width:100%;box-sizing:border-box;background:#171a21;color:#e6e6e6;border:1px solid #2a2f3a;border-radius:8px;padding:10px 12px;font-size:14px;font-family:inherit}
+textarea{min-height:96px;resize:vertical}
+.row{display:flex;gap:10px;align-items:center;margin-top:16px;flex-wrap:wrap}
+button{background:#3b82f6;color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:14px;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}
+button.ghost{background:#222733;color:#cbd5e1}
+pre{background:#12151b;border:1px solid #2a2f3a;border-radius:8px;padding:12px;white-space:pre-wrap;word-break:break-word;font-size:13px;min-height:60px;margin-top:16px}
+.pill{font-size:12px;padding:3px 9px;border-radius:999px;background:#1b2330;color:#93c5fd}
+.meta{color:#8b93a1;font-size:12px;margin-top:6px}
+</style></head><body><main>
+<h1>EEA API Playground</h1>
+<p class="sub">调用 <code>POST /v1/solve</code> · 模型：EEA 20M int8 ONNX</p>
+<label for="key">API Key</label>
+<input id="key" type="password" placeholder="输入 API_KEY" autocomplete="off">
+<label for="q">问题</label>
+<textarea id="q" placeholder="例如：Solve 3x+5=20">Solve 3x+5=20</textarea>
+<div class="row">
+  <button id="send">发送</button>
+  <button id="clear" class="ghost">清空结果</button>
+  <span id="status" class="pill">未请求</span>
+</div>
+<pre id="out">结果会显示在这里</pre>
+<div id="meta" class="meta"></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+$("key").value=localStorage.getItem("eea_key")||"";
+$("key").addEventListener("change",()=>localStorage.setItem("eea_key",$("key").value));
+async function send(){
+  const key=$("key").value.trim(), q=$("q").value.trim();
+  if(!key){alert("请输入 API Key");return;}
+  if(!q){alert("请输入问题");return;}
+  $("send").disabled=true; $("status").textContent="请求中...";
+  const t0=performance.now();
+  try{
+    const r=await fetch("/v1/solve",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+key},body:JSON.stringify({question:q})});
+    const data=await r.json();
+    const ms=Math.round(performance.now()-t0);
+    $("status").textContent=r.ok?"HTTP "+r.status:"HTTP "+r.status+" 错误";
+    $("out").textContent=JSON.stringify(data,null,2);
+    $("meta").textContent="耗时 "+ms+" ms"+(data.usage?" · prompt "+data.usage.promptTokens+" tok · 生成 "+data.usage.generatedTokens+" tok":"");
+  }catch(e){
+    $("status").textContent="网络错误"; $("out").textContent=String(e);
+  }finally{$("send").disabled=false;}
+}
+$("send").onclick=send;
+$("clear").onclick=()=>{$("out").textContent="结果会显示在这里";$("meta").textContent="";$("status").textContent="未请求";};
+$("q").addEventListener("keydown",e=>{if((e.metaKey||e.ctrlKey)&&e.key==="Enter")send();});
+</script></body></html>"""
+
+
 
 def ensure_model():
     if os.path.exists(MODEL_PATH):
@@ -86,7 +147,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path == "/health":
+        if self.path in ("/", "/ui", "/index.html"):
+            body = HTML_PAGE.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/health":
             rss_mb = None
             try:
                 with open("/proc/self/status") as f:
