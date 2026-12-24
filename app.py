@@ -8,7 +8,10 @@ Routes:
   POST /ui/keys/list     -> list keys metadata (admin API_KEY only)
   POST /ui/keys/revoke   -> revoke by key prefix (admin API_KEY only)
 """
+import ast
 import hashlib
+import operator
+import re
 import json
 import os
 import secrets
@@ -37,6 +40,34 @@ _lock = threading.Lock()
 _session = None
 _sp = None
 _last_issue = 0.0
+
+INSTRUCTION = (" Read the problem. On separate lines write Known, Goal, Plan, and Expression. "
+               "Use +, -, *, / and parentheses for Expression.")
+_Bin = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+
+
+def safe_calc(expr: str):
+    tree = ast.parse(expr, mode="eval").body
+
+    def ev(n):
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+            return n.value
+        if isinstance(n, ast.BinOp) and type(n.op) in _Bin:
+            return _Bin[type(n.op)](ev(n.left), ev(n.right))
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.UAdd, ast.USub)):
+            v = ev(n.operand)
+            return v if isinstance(n.op, ast.UAdd) else -v
+        raise ValueError("unsupported expression")
+
+    val = ev(tree)
+    return int(val) if isinstance(val, float) and val.is_integer() else val
+
+
+def build_prompt(question: str, mode: str):
+    zh = bool(re.search(r"[\u4e00-\u9fff]", question))
+    if mode == "raw":
+        return f"用户：{question}\n助手：" if zh else f"User: {question}\nAssistant:"
+    return (f"用户：{question}{INSTRUCTION}\n助手：" if zh else f"User: {question}{INSTRUCTION}\nAssistant:")
 
 
 def sha(s: str) -> str:
@@ -120,13 +151,15 @@ def init():
     print("model loaded:", MODEL_PATH, "inputs:", [i.name for i in _session.get_inputs()], flush=True)
 
 
-def generate(prompt: str):
-    prompt_ids = list(_sp.encode(prompt))
+def generate(prompt: str, mode: str = "tool"):
+    full_prompt = build_prompt(prompt, mode)
+    prompt_ids = list(_sp.encode(full_prompt))
     ids = [BOS_ID] + prompt_ids
     if len(ids) <= 1:
         raise ValueError("empty prompt")
     input_name = _session.get_inputs()[0].name
-    max_new = min(MAX_NEW_TOKENS, max(1, CTX_LEN - len(ids)))
+    limit = MAX_NEW_TOKENS if mode == "raw" else min(MAX_NEW_TOKENS, 96)
+    max_new = min(limit, max(1, CTX_LEN - len(ids)))
     t0 = time.time()
     for _ in range(max_new):
         arr = np.array([ids], dtype=np.int64)
@@ -137,11 +170,39 @@ def generate(prompt: str):
             break
         ids.append(best)
     gen_ids = ids[len(prompt_ids) + 1:]
+    raw = _sp.decode_ids(gen_ids)
+    elapsed_ms = int((time.time() - t0) * 1000)
+    usage = {"promptTokens": len(prompt_ids), "generatedTokens": len(gen_ids), "elapsedMs": elapsed_ms, "mode": mode}
+
+    if mode == "raw":
+        return {"answer": raw, "raw": raw, "trace": None, "usage": usage}
+
+    fields = {}
+    for line in raw.splitlines():
+        line = line.strip()
+        if ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        k = k.strip()
+        if k in ("Known", "Goal", "Plan", "Expression") and v.strip() and k not in fields:
+            fields[k] = v.strip()
+    expr = fields.get("Expression")
+    tool_ok, tool_res, tool_err = False, None, None
+    if expr:
+        try:
+            tool_ok = True
+            tool_res = safe_calc(expr)
+        except Exception as e:
+            tool_err = str(e)[:120]
+    if tool_ok:
+        answer = str(tool_res)
+    else:
+        answer = raw.strip()[:300] or "(no output)"
     return {
-        "text": _sp.decode_ids(gen_ids),
-        "promptTokens": len(prompt_ids),
-        "generatedTokens": len(gen_ids),
-        "elapsedMs": int((time.time() - t0) * 1000),
+        "answer": answer,
+        "raw": raw,
+        "trace": {"fields": fields, "expression": expr, "tool_result": tool_res, "tool_error": tool_err},
+        "usage": usage,
     }
 
 
@@ -173,7 +234,7 @@ h1{font-size:20px;margin:0 0 6px}
 .lead{color:var(--muted);font-size:13px;margin:0 0 20px}
 .card{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:18px;margin-bottom:16px}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-input,textarea{background:#0d111a;color:#e6eaf2;border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:14px;font-family:inherit;width:100%}
+select,input,textarea{background:#0d111a;color:#e6eaf2;border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:14px;font-family:inherit;width:100%}
 textarea{min-height:88px;resize:vertical}
 label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
 button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:14px;font-weight:500;cursor:pointer}
@@ -215,6 +276,7 @@ pre{background:#0c1018;border:1px solid var(--border);border-radius:8px;padding:
     </div>
     <label>Question</label>
     <textarea id="q">Solve (24 * 7) + 18</textarea>
+    <div class="row" style="margin-top:10px"><label style="margin:0">Mode</label><select id="mode" style="width:auto"><option value="tool">Tool (结构化 + 计算器)</option><option value="raw">Raw (裸提示)</option></select></div>
     <div class="row" style="margin-top:12px">
       <button id="run">Run</button>
       <span id="status" class="status">idle</span>
@@ -261,7 +323,7 @@ $("run").onclick=async()=>{
   if(!key){$("status").textContent="需要 API Key";$("status").className="status err";return;}
   $("run").disabled=true; $("status").textContent="运行中…"; $("status").className="status";
   try{
-    const r=await fetch("/v1/solve",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+key},body:JSON.stringify({question:q})});
+    const r=await fetch("/v1/solve",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+key},body:JSON.stringify({question:q, mode:$("mode").value})});
     const d=await r.json();
     $("status").textContent="HTTP "+r.status; $("status").className="status "+(r.ok?"ok":"err");
     $("answer").textContent=r.ok?(d.answer||"(空)"):(d.error||"错误");
@@ -375,8 +437,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {"error": "question or messages required"})
                 return
             with _lock:
-                result = generate(prompt)
-            self._send(200, {"ok": True, "answer": result["text"], "usage": result})
+                mode = str(body.get("mode", "tool"))
+            result = generate(prompt, mode if mode in ("tool", "raw") else "tool")
+            self._send(200, {"ok": True, "answer": result["answer"], "trace": result["trace"], "raw": result["raw"], "usage": result["usage"]})
         except Exception as e:
             print("error:", repr(e), flush=True)
             self._send(500, {"error": "inference failed"})
