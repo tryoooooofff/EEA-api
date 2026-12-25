@@ -275,7 +275,7 @@ def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
     non_dist = [c for c in conds if not c[2]]
     all_vals = {c[1] for c in conds}
     non_dist_vals = {c[1] for c in non_dist}
-    extra = [float(x) for x in (extra_allowed or [])]
+    extra = [float(x) for x in (extra_allowed or []) if x is not None]
     q_allowed_extra = non_dist_vals | set(extra)
     issues = []
 
@@ -346,7 +346,7 @@ def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
             pct_equiv.add(p / 100.0)
         if _near(p / 100.0, non_dist_vals):
             pct_equiv.add(p)
-    if "半" in question:
+    if ("半" in question or "half" in question.lower()):
         pct_equiv.add(0.5)
     expr_clean = re.sub(r"(?<![\d.])1(?:\.0+)?\s*/", " RATE ", expr) if expr else ""
     expr_nums = numbers_in(expr_clean) if expr_clean else []
@@ -359,7 +359,7 @@ def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
     # Ci values must come from question numbers (or percent fraction / 半=0.5 / prior-part results)
     q_nums = numbers_in(strip_subq_markers(question))
     q_ok_vals = list(q_nums) + [p / 100.0 for p in pcts] + extra
-    if "半" in question:
+    if ("半" in question or "half" in question.lower()):
         q_ok_vals.append(0.5)
     outside = [num_str(v) for v in non_dist_vals if not _near(v, q_ok_vals, 1e-6)]
     if outside:
@@ -385,7 +385,7 @@ def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
     dup_vals = []
     for v in sorted(non_dist_vals):
         c_cnt = sum(1 for x in non_dist_list if abs(x - v) < 1e-6)
-        q_cnt = sum(1 for x in q_nums if abs(x - v) < 1e-6)
+        q_cnt = sum(1 for x in (list(q_nums) + [pp / 100.0 for pp in pcts]) if abs(x - v) < 1e-6)
         if c_cnt > max(q_cnt, 1):
             dup_vals.append(num_str(v))
     if dup_vals:
