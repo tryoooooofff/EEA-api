@@ -55,13 +55,12 @@ DEFAULT_MODEL_CATALOG = {
         "ctx_len": CTX_LEN,
     },
     "30m-flash": {
-        "label": "30M · Flash 蒸馏学生 (预留)",
+        "label": "NLA-Flash-1.0 (30M · int8)",
         "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v30m-flash/model30m.onnx",
         "file": "model30m.onnx",
         "profile": "v2",
         "max_new_tokens": 128,
-        "ctx_len": 448,
-        "planned": True,
+        "ctx_len": 512,
     },
 }
 
@@ -131,7 +130,7 @@ def valid_key(key: str) -> bool:
 
 # ---------------- shared verifier (kept in sync with m15_16_2_41/verify.py) ----------------
 Bin = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
-EXPR_CONSTANTS = {100.0}
+EXPR_CONSTANTS = {10.0, 60.0, 100.0, 1000.0}
 
 
 def safe_calc(expr):
@@ -775,7 +774,7 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
     <div class="spacer"></div>
     <select id="modelSel" title="切换推理模型（切换时先释放旧模型内存）">
       <option value="95m-v2">NLA-v2.1-Pro (95M)</option>
-      <option value="30m-flash">30M · Flash 蒸馏学生 (预留)</option>
+      <option value="30m-flash">NLA-Flash-1.0 (30M)</option>
     </select>
     <select id="mode" title="推理模式">
       <option value="v2">v2 · 计算器求值（无算式自动纠错）</option>
