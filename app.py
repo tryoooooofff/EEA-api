@@ -688,8 +688,16 @@ button{font-family:inherit;cursor:pointer}
 .btn:disabled{opacity:.5;cursor:not-allowed}
 .btn.ghost{background:#1a2233;color:#cfd9ec;border:1px solid var(--border);font-weight:500}
 .btn.sm{padding:5px 11px;font-size:12px}
-.sess{padding:9px 11px;border-radius:8px;font-size:12.5px;color:#b7c3d8;cursor:pointer;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sess{display:flex;align-items:center;gap:4px;padding:8px 9px;border-radius:8px;font-size:12.5px;color:#b7c3d8;cursor:pointer;margin-top:6px}
 .sess:hover{background:#161e2e}.sess.active{background:#1c2842;color:#fff}
+.sess.pinned{border:1px solid #2c3d63;background:#131c2f}
+.sess-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s-btn{border:0;background:transparent;color:#7e8ca6;padding:2px 4px;border-radius:5px;line-height:1;opacity:.6;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.sess:hover .s-btn{opacity:1}
+.s-btn:hover{background:#22304d;color:#fff}
+.s-btn.on{color:#7aa2ff;opacity:1}
+.s-btn.del:hover{background:rgba(248,113,113,.18);color:#f87171}
+.live-time{margin-left:auto;color:#7f93b8;font-size:11.5px;font-variant-numeric:tabular-nums;flex-shrink:0}
 .sess-empty{font-size:12px;color:#556078;margin-top:8px}
 .side-foot{margin-top:auto;padding-top:12px;border-top:1px solid var(--border)}
 .key-pill{font-size:12px;color:#9fb3d9;word-break:break-all}
@@ -817,12 +825,57 @@ function setKey(k){localStorage.setItem("eea_key",k); refreshKeyShort();}
 function refreshKeyShort(){const k=getKey(); $("keyShort").textContent=k?(k.length>14?k.slice(0,7)+"…"+k.slice(-4):k):"未设置";}
 function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
 
+const activeTimers=new Set();
+function clearAllTimers(){for(const id of activeTimers)clearInterval(id); activeTimers.clear();}
+
+function fmtDur(ms){
+  if(ms==null||isNaN(ms)) return "-";
+  ms=Number(ms);
+  const trim=s=>String(parseFloat(s));
+  if(ms<1000) return Math.round(ms)+" ms";
+  if(ms<60000) return trim((ms/1000).toFixed(1))+" s";
+  if(ms<3600000) return trim((ms/60000).toFixed(1))+" min";
+  return trim((ms/3600000).toFixed(2))+" h";
+}
+
+const PIN_ICON='<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 7 3 3H7l3-3-1-7z"/></svg>';
+
+function togglePinSession(id,ev){
+  if(ev)ev.stopPropagation();
+  const s=history.find(x=>x.id===id); if(!s)return;
+  s.pinned=!s.pinned; saveSessions(); renderSess();
+}
+
+function deleteSession(id,ev){
+  if(ev)ev.stopPropagation();
+  const s=history.find(x=>x.id===id); if(!s)return;
+  if(!confirm("删除会话记录「"+s.title+"」？"))return;
+  if(id===activeId){activeId=null;}
+  history=history.filter(x=>x.id!==id);
+  saveSessions(); renderSess(); renderChat();
+}
+
 function renderSess(){
   const box=$("sessList"); box.innerHTML="";
   if(!history.length){box.innerHTML='<div class="sess-empty">暂无会话</div>';return;}
-  for(const s of history.slice().reverse()){
-    const d=document.createElement("div"); d.className="sess"+(s.id===activeId?" active":"");
-    d.textContent=s.title; d.title=s.title; d.onclick=()=>{activeId=s.id; renderSess(); renderChat();};
+  const sorted=history.slice().sort((a,b)=>{
+    const pa=a.pinned?1:0, pb=b.pinned?1:0;
+    if(pa!==pb)return pb-pa;
+    const ta=a.updatedAt||Number(a.id)||0, tb=b.updatedAt||Number(b.id)||0;
+    return tb-ta;
+  });
+  for(const s of sorted){
+    const d=document.createElement("div");
+    d.className="sess"+(s.id===activeId?" active":"")+(s.pinned?" pinned":"");
+    d.title=s.title+(s.pinned?"（已置顶）":"");
+    const t=document.createElement("span"); t.className="sess-title"; t.textContent=s.title;
+    const pin=document.createElement("button"); pin.className="s-btn s-pin"+(s.pinned?" on":"");
+    pin.title=s.pinned?"取消置顶":"置顶会话"; pin.innerHTML=PIN_ICON;
+    pin.onclick=e=>togglePinSession(s.id,e);
+    const del=document.createElement("button"); del.className="s-btn del"; del.title="删除会话"; del.textContent="✕";
+    del.onclick=e=>deleteSession(s.id,e);
+    d.onclick=()=>{activeId=s.id; renderSess(); renderChat();};
+    d.appendChild(t); d.appendChild(pin); d.appendChild(del);
     box.appendChild(d);
   }
 }
@@ -840,6 +893,7 @@ function renderHero(){
 }
 
 function renderChat(){
+  clearAllTimers();
   const box=$("messages"); box.innerHTML="";
   const sess=history.find(s=>s.id===activeId);
   if(!sess||!sess.msgs.length){renderHero();return;}
@@ -862,15 +916,16 @@ function scrollBottom(){const c=$("chat"); c.scrollTop=c.scrollHeight;}
 function addAssistantCard(){
   const msg=document.createElement("div"); msg.className="msg assistant";
   msg.innerHTML=`<div class="card">
-    <div class="status-row"><span class="spin"></span><span class="st-text">Thinking · 准备中…</span></div>
+    <div class="status-row"><span class="spin"></span><span class="st-text">Thinking · 准备中…</span><span class="live-time"></span></div>
     <div class="rounds-slot"></div>
     <div class="final-wrap" style="display:none;margin-top:6px"></div>
     <div class="meta" style="display:none"></div>
   </div>`;
   const st={spin:msg.querySelector(".spin"), st:msg.querySelector(".st-text"), slot:msg.querySelector(".rounds-slot"),
-            fw:msg.querySelector(".final-wrap"), meta:msg.querySelector(".meta")};
+            fw:msg.querySelector(".final-wrap"), meta:msg.querySelector(".meta"), liveTime:msg.querySelector(".live-time")};
   const rounds={};
-  let lastRound=1, lastFinal=null;
+  let lastRound=1, lastFinal=null, startTs=null, timerId=null;
+  function stopTimer(){if(timerId){clearInterval(timerId);activeTimers.delete(timerId);timerId=null;}}
   $("messages").appendChild(msg);
 
   function ensureRound(r){
@@ -909,10 +964,12 @@ function addAssistantCard(){
     }else if(ev.type==="tool_call"){
       st.st.textContent="Fetching tool · calculator";
     }else if(ev.type==="final"){
-      lastFinal=ev;
+      lastFinal=ev; stopTimer();
       st.spin.style.display="none"; st.st.textContent=ev.self_corrected?"Completed · Self-corrected":"Completed";
+      if(ev.usage&&ev.usage.elapsedMs!=null) st.liveTime.textContent="用时 "+fmtDur(ev.usage.elapsedMs);
       renderFinal(ev);
     }else if(ev.type==="error"){
+      stopTimer();
       st.spin.style.display="none"; st.st.textContent="Error"; st.st.style.color="#f87171";
       st.fw.style.display="block"; st.fw.innerHTML=`<div class="final failed">${esc(ev.message||"error")}</div>`;
     }
@@ -933,13 +990,20 @@ function addAssistantCard(){
     st.fw.innerHTML=`<div class="final-label"><span>FINAL ANSWER</span>${badges}</div><div class="final${failed?" failed":""}">${main}${extra}</div>`;
     if(ev.usage){
       st.meta.style.display="block";
-      st.meta.textContent=`${ev.usage.elapsedMs} ms · prompt ${ev.usage.promptTokens} tok · 生成 ${ev.usage.generatedTokens} tok · ${ev.usage.tokensPerSec||"?"} tok/s · ${ev.rounds||1} 轮`;
+      st.meta.textContent=`总用时 ${fmtDur(ev.usage.elapsedMs)} · prompt ${ev.usage.promptTokens} tok · 生成 ${ev.usage.generatedTokens} tok · ${ev.usage.tokensPerSec||"?"} tok/s · ${ev.rounds||1} 轮`;
     }
   }
 
   return {
-    apply,
+    apply, stopTimer, stopLive:stopTimer,
+    startLive(){
+      startTs=Date.now();
+      st.liveTime.textContent="用时 0 ms";
+      timerId=setInterval(()=>{st.liveTime.textContent="用时 "+fmtDur(Date.now()-startTs);},200);
+      activeTimers.add(timerId);
+    },
     finishRender(m){
+      stopTimer();
       if(m.done && lastFinal) renderFinal(lastFinal);
       else if(!m.done){st.spin.style.display="none";st.st.textContent="未完成";}
     },
@@ -953,7 +1017,8 @@ async function send(){
   if(!q)return;
   if(ctrl){ctrl.abort();ctrl=null;}
   let sess=history.find(s=>s.id===activeId);
-  if(!sess){sess={id:Date.now().toString(),title:q.slice(0,24),msgs:[]};history.push(sess);activeId=sess.id;}
+  if(!sess){sess={id:Date.now().toString(),title:q.slice(0,24),msgs:[],pinned:false,updatedAt:Date.now()};history.push(sess);activeId=sess.id;}
+  sess.updatedAt=Date.now();
   if(!sess.msgs.length && $("messages").querySelector(".hero")) renderChat();
   sess.msgs.push({role:"user",text:q});
   const msg={role:"assistant",events:[],done:false};
@@ -963,6 +1028,7 @@ async function send(){
   const w=document.createElement("div"); w.className="msg user"; w.innerHTML='<div class="bubble"></div>';
   w.querySelector(".bubble").textContent=q; $("messages").appendChild(w);
   const card=addAssistantCard();
+  card.startLive();
   scrollBottom();
   $("sendBtn").style.display="none"; $("stopBtn").style.display="inline-block";
   ctrl=new AbortController();
@@ -988,6 +1054,7 @@ async function send(){
     if(e.name!=="AbortError")card.onEvent({type:"error",message:String(e)},msg);
     else{card.apply({type:"error",message:"Stopped by user"},false);}
   }finally{
+    card.stopLive&&card.stopLive();
     $("sendBtn").style.display="inline-block"; $("stopBtn").style.display="none"; ctrl=null;
   }
 }
