@@ -797,7 +797,7 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
   </div>
   <div class="sub">Experience-Adaptive Agent · v2</div>
   <button class="btn ghost" id="newChat" style="width:100%">＋ 新建会话</button>
-  <button class="btn ghost" id="openModelInfo" style="width:100%;margin-top:8px">模型解释</button>
+  <button class="btn ghost" id="openModelInfo" style="width:100%;margin-top:8px">模型介绍</button>
   <div style="margin-top:14px;font-size:11px;color:var(--muted);padding:0 4px">会话记录</div>
   <div id="sessList"></div>
   <div class="side-foot">
@@ -852,13 +852,13 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
 <div class="modal-mask" id="modelInfoModal">
   <div class="modal wide">
     <div class="mi-head">
-      <h3>模型解释</h3>
+      <h3>模型介绍</h3>
       <button class="btn ghost sm" id="closeModelInfo">关闭</button>
     </div>
     <div class="mi-grid">
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-v2.1-Pro</span><span class="mcard-tag default">默认 · 深度自纠</span></div>
-        <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 权重 173 MB · 运行内存 ~410 MB</div>
+        <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 最大上下文 448 tokens · 权重 173 MB · 运行内存 ~410 MB</div>
         <div class="mcard-sec">Benchmark · 留出测试集 24 题（未见模板）</div>
         <div class="mcard-metrics">
           <div class="mrow"><span>条件抽取 F1</span><div class="mbar"><i style="width:87.4%"></i></div><b>0.874</b></div>
@@ -871,7 +871,7 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
       </div>
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-Flash-1.0</span><span class="mcard-tag fast">快速回答</span></div>
-        <div class="mcard-params">模型参数：30M（<span>30,286,464</span>）· 权重 70 MB · 运行内存 ~140 MB</div>
+        <div class="mcard-params">模型参数：30M（<span>30,286,464</span>）· 最大上下文 512 tokens · 权重 70 MB · 运行内存 ~140 MB</div>
         <div class="mcard-sec">Benchmark · 留出测试集 24 题（可变条件数 + 单位锚点新题型）</div>
         <div class="mcard-metrics">
           <div class="mrow"><span>条件抽取 F1</span><div class="mbar"><i style="width:93.3%"></i></div><b>0.933</b></div>
