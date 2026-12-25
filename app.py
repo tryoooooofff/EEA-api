@@ -1,15 +1,17 @@
-"""EEA Studio Web UI (streaming thinking/tool steps) + ONNX API with per-user keys.
+"""EEA Studio Web UI (v2 post-train: condition extraction + tool verify + self-correction) + ONNX API.
 
 Routes:
-  GET  / or /ui            -> EEA Studio web UI (live thinking + tool calls)
+  GET  / or /ui            -> EEA Studio web UI (multi-attempt + verify visualization)
   GET  /health             -> health + rss
-  POST /v1/stream          -> SSE stream (thinking/delta/fields/tool_call/tool_result/final)
-  POST /v1/solve           -> non-streaming inference
-  POST /ui/keys            -> generate user API key
+  POST /v1/stream          -> SSE stream (stage/round_start/delta/verify/tool_result/final)
+  POST /v1/solve           -> non-streaming inference (also /v1/chat/completions)
+  POST /ui/keys            -> generate user API key (sk-eea-...)
   POST /ui/keys/list       -> list keys metadata (admin)
   POST /ui/keys/revoke     -> revoke key by prefix (admin)
 """
 import ast
+import ctypes
+import gc
 import hashlib
 import json
 import operator
@@ -27,23 +29,48 @@ import sentencepiece as spm
 PORT = int(os.environ.get("PORT", "3000"))
 ADMIN_KEY = os.environ.get("API_KEY", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
-MODEL_PATH = os.environ.get("MODEL_PATH", os.path.join(HERE, "model.onnx"))
+MODEL_DIR = os.environ.get("MODEL_DIR", HERE)
 TOKENIZER_PATH = os.environ.get("TOKENIZER_PATH", os.path.join(HERE, "spm.model"))
-MODEL_URL = os.environ.get("MODEL_URL", "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-repair/model95m.onnx")
+MODEL_PATH = os.path.join(MODEL_DIR, os.environ.get("MODEL_FILE", "model95m_v2.onnx"))
+MODEL_URL = os.environ.get("MODEL_URL", "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-v2/model95m.onnx")
 KEYS_PATH = os.environ.get("KEYS_PATH", os.path.join(HERE, "keys.json"))
 MAX_KEYS = int(os.environ.get("MAX_USER_KEYS", "100"))
 MAX_NEW_TOKENS = int(os.environ.get("MAX_NEW_TOKENS", "128"))
-CTX_LEN = int(os.environ.get("CTX_LEN", "512"))
+CTX_LEN = int(os.environ.get("CTX_LEN", "448"))
 BOS_ID = int(os.environ.get("BOS_ID", "3"))
 EOS_ID = int(os.environ.get("EOS_ID", "4"))
+MODEL_CATALOG_PATH = os.environ.get("MODEL_CATALOG_PATH", os.path.join(HERE, "models.json"))
+ALLOW_MODEL_SWITCH = os.environ.get("ALLOW_MODEL_SWITCH", "1") == "1"
+MODEL_SWITCH_ADMIN_ONLY = os.environ.get("MODEL_SWITCH_ADMIN_ONLY", "0") == "1"
+MODEL_SWITCH_COOLDOWN = float(os.environ.get("MODEL_SWITCH_COOLDOWN", "3"))
 
-INSTRUCTION = (" Read the problem. On separate lines write Known, Goal, Plan, and Expression. "
-               "Use +, -, *, / and parentheses for Expression.")
-_Bin = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+# Built-in model registry. Add future distilled models here or via models.json / MODEL_CATALOG_JSON.
+DEFAULT_MODEL_CATALOG = {
+    "95m-v2": {
+        "label": "NLA-v2.1-Pro (95M · int8)",
+        "url": MODEL_URL,
+        "file": "model95m_v2.onnx",
+        "profile": "v2",
+        "max_new_tokens": MAX_NEW_TOKENS,
+        "ctx_len": CTX_LEN,
+    },
+    "30m-flash": {
+        "label": "30M · Flash 蒸馏学生 (预留)",
+        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v30m-flash/model30m.onnx",
+        "file": "model30m.onnx",
+        "profile": "v2",
+        "max_new_tokens": 128,
+        "ctx_len": 448,
+        "planned": True,
+    },
+}
 
-_lock = threading.Lock()
+_lock = threading.Lock()  # serializes inference AND model switches -> never two models in RAM at once
 _session = None
 _sp = None
+_active_model_id = os.environ.get("DEFAULT_MODEL_ID", "95m-v2")
+_loaded_model_id = None
+_last_switch_ts = 0.0
 _last_issue = 0.0
 
 
@@ -102,169 +129,386 @@ def valid_key(key: str) -> bool:
     return True
 
 
-def safe_calc(expr: str):
-    tree = ast.parse(expr, mode="eval").body
+# ---------------- shared verifier (kept in sync with m15_16_2_41/verify.py) ----------------
+Bin = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+EXPR_CONSTANTS = {100.0}
+
+
+def safe_calc(expr):
+    tree = ast.parse(expr.strip(), mode="eval").body
 
     def ev(n):
-        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool):
             return n.value
-        if isinstance(n, ast.BinOp) and type(n.op) in _Bin:
-            return _Bin[type(n.op)](ev(n.left), ev(n.right))
+        if isinstance(n, ast.BinOp) and type(n.op) in Bin:
+            l, r = ev(n.left), ev(n.right)
+            if isinstance(n.op, ast.Div) and r == 0:
+                raise ValueError("division by zero")
+            return Bin[type(n.op)](l, r)
         if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.UAdd, ast.USub)):
             v = ev(n.operand)
             return v if isinstance(n.op, ast.UAdd) else -v
-        raise ValueError("unsupported expression")
+        raise ValueError("unsupported token")
 
-    val = ev(tree)
-    return int(val) if isinstance(val, float) and val.is_integer() else val
-
-
-def build_prompt(question: str, mode: str):
-    zh = bool(re.search(r"[\u4e00-\u9fff]", question))
-    if mode == "raw":
-        return f"用户：{question}\n助手：" if zh else f"User: {question}\nAssistant:"
-    return f"用户：{question}{INSTRUCTION}\n助手：" if zh else f"User: {question}{INSTRUCTION}\nAssistant:"
+    return ev(tree)
 
 
-def parse_fields(raw: str) -> dict:
-    fields = {}
-    for line in raw.splitlines():
-        line = line.strip()
-        if ":" not in line:
+def num_str(v):
+    f = float(v)
+    return str(int(round(f))) if f.is_integer() else str(round(f, 4))
+
+
+IDENT_MARKERS = ("编号", "号", "批次", "订单", "单号", "发货单", "code", "ref", "id", "order", "batch", "lot", "invoice", "log")
+
+
+def condition_numbers(text):
+    out = []
+    for m in re.finditer(r"\d+(?:\.\d+)?", text):
+        before = text[:m.start()].rstrip()
+        if before.endswith("#"):
             continue
-        k, v = line.split(":", 1)
-        k = k.strip()
-        if k in ("Known", "Goal", "Plan", "Expression") and v.strip() and k not in fields:
-            fields[k] = v.strip()
-    return fields
+        ctx = text[max(0, m.start() - 10):m.start()].lower()
+        if any(mk in ctx for mk in IDENT_MARKERS):
+            continue
+        out.append(float(m.group(0)))
+    return out
 
 
-def ensure_model():
+def numbers_in(text):
+    return [float(x) for x in re.findall(r"\d+(?:\.\d+)?", text)]
+
+
+def parse_attempt(text):
+    fields, conds, n_lines = {}, [], 0
+    for raw in text.strip().splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        m = re.match(r"^C(\d+)\s*:\s*(.+)$", line)
+        if m:
+            body = m.group(2)
+            kv = re.findall(r"([A-Za-z][A-Za-z0-9_]*)\s*=\s*(-?\d+(?:\.\d+)?)", body)
+            ignored = "ignored" in body.lower() or m.group(1) == "0"
+            if not ignored:
+                n_lines += 1
+            for name, val in kv:
+                conds.append((name, float(val), ignored))
+            continue
+        if ":" in line:
+            k, v = line.split(":", 1)
+            k = k.strip()
+            if k in ("Count", "Goal", "Plan", "Expression", "Verify", "Type", "Answer"):
+                fields[k] = v.strip()
+    return fields, conds, n_lines
+
+
+def verify_attempt(text, question):
+    fields, conds, n_lines = parse_attempt(text)
+    non_dist = [c for c in conds if not c[2]]
+    all_vals = {c[1] for c in conds}
+    non_dist_vals = {c[1] for c in non_dist}
+    issues = []
+
+    expr = fields.get("Expression", "")
+    expr_value = None
+    if expr:
+        try:
+            expr_value = safe_calc(expr)
+        except Exception:
+            issues.append("calc_error")
+    else:
+        issues.append("no_expression")
+
+    verify_ok = None
+    ver = fields.get("Verify", "")
+    if ver and expr_value is not None:
+        parts = [p.strip() for p in ver.split("|")]
+        if len(parts) == 3 and parts[0].lower() in ("inverse", "substitute"):
+            lhs = parts[1].replace("<answer>", f"({num_str(expr_value)})")
+            rhs = parts[2].replace("<answer>", f"({num_str(expr_value)})")
+            try:
+                verify_ok = abs(float(safe_calc(lhs)) - float(safe_calc(rhs))) < 1e-6
+            except Exception:
+                verify_ok = False
+            if not verify_ok:
+                issues.append("verify_fail")
+        else:
+            verify_ok = False
+            issues.append("verify_fail")
+    elif expr_value is not None and not ver:
+        issues.append("no_verify")
+
+    ans_field = fields.get("Answer")
+    if ans_field is not None and expr_value is not None:
+        try:
+            if abs(float(ans_field) - float(expr_value)) > 1e-6:
+                issues.append("answer_mismatch")
+        except Exception:
+            issues.append("answer_mismatch")
+
+    type_ok = True
+    t = fields.get("Type", "integer")
+    if expr_value is not None and t.lower().startswith("integer"):
+        if abs(float(expr_value) - round(float(expr_value))) > 1e-6:
+            type_ok = False
+            issues.append("not_integer")
+
+    count_val = fields.get("Count")
+    count_ok = True
+    if count_val is not None and re.fullmatch(r"\d+", count_val.strip()):
+        if int(count_val) != n_lines:
+            count_ok = False
+            issues.append("count_mismatch")
+    else:
+        count_ok = False
+        issues.append("count_missing")
+
+    expr_nums = numbers_in(expr) if expr else []
+    expr_not_from_ci = sorted({num_str(n) for n in expr_nums if n not in non_dist_vals and n not in EXPR_CONSTANTS})
+    if expr_not_from_ci and non_dist:
+        issues.append("expr_not_from_conditions")
+
+    q_nums = numbers_in(question)
+    q_set = {round(x, 4) for x in q_nums}
+    outside = [num_str(v) for v in non_dist_vals if round(v, 4) not in q_set]
+    if outside:
+        issues.append("cond_not_in_problem")
+
+    missing = sorted({num_str(x) for x in condition_numbers(question) if round(x, 4) not in all_vals}, key=lambda s: float(s))
+    if missing:
+        issues.append("missing_condition")
+
+    verdict = "PASS" if not issues else "FAIL"
+    if "calc_error" in issues or "no_expression" in issues:
+        issue = "calc_error"
+    elif missing:
+        issue = "missing_condition"
+    elif "expr_not_from_conditions" in issues:
+        issue = "expr_mismatch"
+    elif not count_ok:
+        issue = "count_mismatch"
+    elif "cond_not_in_problem" in issues:
+        issue = "cond_not_in_problem"
+    elif "answer_mismatch" in issues:
+        issue = "answer_mismatch"
+    elif "verify_fail" in issues or "no_verify" in issues:
+        issue = "verify_fail"
+    elif "not_integer" in issues:
+        issue = "type_error"
+    else:
+        issue = "none"
+
+    feedback = (
+        f"Tool: expr_value={num_str(expr_value) if expr_value is not None else 'error'}; "
+        f"verify={'pass' if verify_ok else ('fail' if verify_ok is False else 'none')}; "
+        f"type={'ok' if type_ok else 'fail'}; "
+        f"missing_numbers=[{', '.join(missing)}]; "
+        f"verdict={verdict}; issue={issue}"
+    )
+    return {
+        "verdict": verdict, "feedback": feedback, "expr_value": expr_value,
+        "issues": issues, "issue": issue, "fields": fields, "conds": conds,
+        "missing": missing, "type_ok": type_ok, "verify_ok": verify_ok, "count_ok": count_ok,
+    }
+
+
+def round1_prompt(question):
+    return (f"User: {question} Read the problem. List every numeric condition as C1..Cn, then Goal, Plan, "
+            "Expression and Verify.\nAssistant:")
+
+
+def round2_prompt(question, attempt_text, feedback):
+    return (f"User: {question}\nAssistant-attempt: {attempt_text}\n{feedback}\n"
+            "User: Fix the attempt using the tool feedback. Rewrite all conditions and the expression.\nAssistant:")
+
+
+# ---------------- model inference + v2 orchestration ----------------
+
+def catalog() -> dict:
+    cat = dict(DEFAULT_MODEL_CATALOG)
+    for src in ("file", "env"):
+        raw = None
+        try:
+            if src == "file" and os.path.exists(MODEL_CATALOG_PATH):
+                raw = json.load(open(MODEL_CATALOG_PATH, encoding="utf-8"))
+            elif src == "env" and os.environ.get("MODEL_CATALOG_JSON"):
+                raw = json.loads(os.environ["MODEL_CATALOG_JSON"])
+        except Exception as e:
+            print("model catalog parse error:", e, flush=True)
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                if isinstance(v, dict) and v.get("url"):
+                    base = dict(cat.get(k, {}))
+                    base.update(v)
+                    cat[k] = base
+    return cat
+
+
+def model_path_for(mcfg: dict) -> str:
+    fname = mcfg.get("file") or (os.path.basename(mcfg["url"].split("?")[0]) or "model.onnx")
+    return os.path.join(MODEL_DIR, fname)
+
+
+def ensure_model_file(mcfg: dict) -> str:
     import urllib.request
-    marker = MODEL_PATH + ".source"
+    path = model_path_for(mcfg)
+    url = mcfg["url"]
+    marker = path + ".source"
     prev = ""
     try:
         prev = open(marker).read().strip()
     except OSError:
         pass
-    if os.path.exists(MODEL_PATH) and prev == MODEL_URL:
-        return
-    tmp = MODEL_PATH + ".tmp"
-    print("downloading model from", MODEL_URL, flush=True)
-    urllib.request.urlretrieve(MODEL_URL, tmp)
-    os.replace(tmp, MODEL_PATH)
+    if os.path.exists(path) and prev == url and os.path.getsize(path) > 0:
+        return path
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    print("downloading model from", url, flush=True)
+    urllib.request.urlretrieve(url, tmp)
+    os.replace(tmp, path)
     with open(marker, "w") as f:
-        f.write(MODEL_URL)
-    print("model downloaded:", os.path.getsize(MODEL_PATH), "bytes", flush=True)
+        f.write(url)
+    print("model downloaded:", path, os.path.getsize(path), "bytes", flush=True)
+    return path
 
 
-def init():
-    global _session, _sp
-    ensure_model()
+def _trim_memory() -> None:
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
+
+
+def _load_model(mid: str):
+    cat = catalog()
+    if mid not in cat:
+        raise ValueError(f"unknown model_id '{mid}' (available: {', '.join(sorted(cat.keys()))})")
+    mcfg = cat[mid]
+    path = ensure_model_file(mcfg)
     if not os.path.exists(TOKENIZER_PATH):
         raise RuntimeError("tokenizer not found: " + TOKENIZER_PATH)
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = 1
     opts.inter_op_num_threads = 1
-    _session = ort.InferenceSession(MODEL_PATH, sess_options=opts, providers=["CPUExecutionProvider"])
-    _sp = spm.SentencePieceProcessor(model_file=TOKENIZER_PATH)
-    print("model loaded:", MODEL_PATH, "inputs:", [i.name for i in _session.get_inputs()], flush=True)
+    sess = ort.InferenceSession(path, sess_options=opts, providers=["CPUExecutionProvider"])
+    sp = spm.SentencePieceProcessor(model_file=TOKENIZER_PATH)
+    print(f"model loaded: id={mid} path={path}", flush=True)
+    return sess, sp
 
 
-def run_inference(prompt: str, mode: str = "tool", emit=None, max_tokens: int | None = None):
-    """Run inference; call emit(event_dict) progressively when provided."""
-    mode = mode if mode in ("tool", "raw") else "tool"
+def _unload_model() -> None:
+    global _session, _sp, _loaded_model_id
+    _session = None
+    _sp = None
+    _loaded_model_id = None
+    _trim_memory()
 
-    def say(ev):
-        if emit is not None:
-            emit(ev)
 
-    t_start = time.time()
-    say({"type": "stage", "stage": "thinking", "label": "Thinking · 模型正在理解题意…"})
-    q_clean = prompt.strip().rstrip("？?").replace("=", "").replace("＝", "").strip()
-    if re.fullmatch(r"[0-9\s+\-*/().]+", q_clean) and re.search(r"[+\-*/]", q_clean):
-        say({"type": "delta", "text": "识别为纯算术表达式，直接调用计算器。"})
-        say({"type": "stage", "stage": "fetching_tool", "label": "Fetching tool · calculator"})
-        say({"type": "tool_call", "tool": "calculator", "expression": q_clean})
-        t_tool = time.time()
-        try:
-            res = safe_calc(q_clean)
-            ok, err = True, None
-        except Exception as e:
-            res, ok, err = None, False, str(e)[:120]
-        say({"type": "tool_result", "ok": ok, "result": res, "error": err, "ms": int((time.time()-t_tool)*1000)})
-        elapsed = int((time.time()-t_start)*1000)
-        say({"type": "final", "answer": str(res) if ok else err,
-             "trace": {"fields": {}, "expression": q_clean, "tool_result": res, "tool_error": err},
-             "usage": {"promptTokens": 0, "generatedTokens": 0, "elapsedMs": elapsed, "tokensPerSec": 0, "mode": "arithmetic"}})
-        return
-    full_prompt = build_prompt(prompt, mode)
-    prompt_ids = list(_sp.encode(full_prompt))
+def _switch_model_locked(target_id: str) -> dict:
+    """Must be called while holding _lock: guarantees no inference is running and old model is freed first."""
+    global _session, _sp, _active_model_id, _loaded_model_id, _last_switch_ts
+    cat = catalog()
+    if target_id not in cat:
+        raise ValueError(f"unknown model_id '{target_id}'")
+    now = time.time()
+    if target_id == _active_model_id and _session is not None and _loaded_model_id == target_id:
+        return {"ok": True, "active": target_id, "previous": target_id, "changed": False,
+                "rss_now_mb": rss_mb(), "models": [list_models_entry(k, v) for k, v in cat.items()]}
+    if now - _last_switch_ts < MODEL_SWITCH_COOLDOWN:
+        raise RuntimeError(f"please wait a few seconds between model switches (cooldown {int(MODEL_SWITCH_COOLDOWN)}s)")
+
+    prev_id = _active_model_id
+    rss_before = rss_mb()
+    t0 = time.time()
+    # 1) drop old ONNX session -> GC -> return arenas to OS
+    _unload_model()
+    rss_after_unload = rss_mb()
+
+    # 2) load target; on failure roll back to previous model
+    try:
+        sess, sp = _load_model(target_id)
+    except Exception as e:
+        print("model switch failed:", repr(e), "attempting rollback to", prev_id, flush=True)
+        _unload_model()
+        if prev_id and prev_id != target_id:
+            try:
+                sess, sp = _load_model(prev_id)
+                _session, _sp, _loaded_model_id = sess, sp, prev_id
+                _active_model_id = prev_id
+            except Exception as e2:
+                print("rollback failed:", repr(e2), flush=True)
+        raise RuntimeError(f"load model '{target_id}' failed (rolled back to '{_active_model_id}'): {str(e)[:160]}") from e
+
+    _session, _sp, _loaded_model_id = sess, sp, target_id
+    _active_model_id = target_id
+    _last_switch_ts = time.time()
+    load_ms = int((time.time() - t0) * 1000)
+    print(f"model switched {prev_id} -> {target_id}, rss {rss_before} -> {rss_after_unload} (unloaded) -> {rss_mb()} MB", flush=True)
+    return {"ok": True, "active": target_id, "previous": prev_id, "changed": True,
+            "rss_before_mb": rss_before, "rss_after_unload_mb": rss_after_unload, "rss_now_mb": rss_mb(),
+            "load_ms": load_ms, "models": [list_models_entry(k, v) for k, v in cat.items()]}
+
+
+def switch_model(target_id: str) -> dict:
+    with _lock:
+        return _switch_model_locked(target_id)
+
+
+def list_models_entry(mid: str, mcfg: dict) -> dict:
+    p = model_path_for(mcfg)
+    return {"id": mid, "label": mcfg.get("label", mid), "profile": mcfg.get("profile", "v2"),
+            "active": mid == _active_model_id, "loaded_in_memory": mid == _loaded_model_id and _session is not None,
+            "cached_on_disk": os.path.exists(p), "planned": bool(mcfg.get("planned", False))}
+
+
+def list_models() -> dict:
+    cat = catalog()
+    return {"active": _active_model_id, "loaded_in_memory": _loaded_model_id, "rss_mb": rss_mb(),
+            "allow_switch": ALLOW_MODEL_SWITCH,
+            "models": [list_models_entry(k, v) for k, v in cat.items()]}
+
+
+def init():
+    global _session, _sp, _loaded_model_id
+    with _lock:
+        sess, sp = _load_model(_active_model_id)
+        _session, _sp, _loaded_model_id = sess, sp, _active_model_id
+    print("model loaded:", _loaded_model_id, "inputs:", [i.name for i in _session.get_inputs()], flush=True)
+
+
+def generate_text(prompt: str, on_piece=None, sess=None, sp=None, max_new=None, ctx_len=None):
+    """Greedy decode with v2 stop rule: stop after Answer value line is closed."""
+    sess = sess if sess is not None else _session
+    sp = sp if sp is not None else _sp
+    max_new = max_new or MAX_NEW_TOKENS
+    ctx_len = ctx_len or CTX_LEN
+    prompt_ids = list(sp.encode(prompt))
     ids = [BOS_ID] + prompt_ids
-    input_name = _session.get_inputs()[0].name
-    limit = max_tokens or MAX_NEW_TOKENS
-    if mode == "tool":
-        limit = min(limit, 64)
-    limit = min(limit, max(1, CTX_LEN - len(ids)))
-
+    input_name = sess.get_inputs()[0].name
+    limit = min(max_new, max(1, ctx_len - len(ids)))
     prev_text = ""
     gen_count = 0
     for _ in range(limit):
         arr = np.array([ids], dtype=np.int64)
-        out = _session.run(None, {input_name: arr})[0]
+        out = sess.run(None, {input_name: arr})[0]
         best = int(np.argmax(out[0, -1, :]))
         if best == EOS_ID:
             break
         ids.append(best)
         gen_count += 1
-        cur = _sp.decode_ids(ids[len(prompt_ids) + 1:])
+        cur = sp.decode_ids(ids[len(prompt_ids) + 1:])
         piece = cur[len(prev_text):]
         prev_text = cur
-        if piece:
-            say({"type": "delta", "text": piece})
-        # stop early once 4-field block is complete and closed by newline
-        if mode == "tool" and fields_complete(cur):
+        if piece and on_piece is not None:
+            on_piece(piece)
+        pa = prev_text.rfind("\nAnswer:")
+        if pa != -1 and "\n" in prev_text[pa + 8:]:
             break
-
-    raw = prev_text
-    fields = parse_fields(raw)
-    trace = None
-    if mode == "tool":
-        expr = fields.get("Expression")
-        if expr:
-            say({"type": "stage", "stage": "fetching_tool", "label": "Fetching tool · calculator"})
-            say({"type": "tool_call", "tool": "calculator", "expression": expr})
-            t_tool = time.time()
-            tool_ok, tool_res, tool_err = True, None, None
-            try:
-                tool_res = safe_calc(expr)
-            except Exception as e:
-                tool_ok = False
-                tool_err = str(e)[:120]
-            tool_ms = int((time.time() - t_tool) * 1000)
-            say({"type": "tool_result", "ok": tool_ok, "result": tool_res, "error": tool_err, "ms": tool_ms})
-            answer = str(tool_res) if tool_ok else raw.strip()[:300]
-            trace = {"fields": fields, "expression": expr, "tool_result": tool_res, "tool_error": tool_err}
-        else:
-            trace = {"fields": fields, "expression": None}
-            answer = raw.strip()[:400] or "(no answer extracted)"
-    else:
-        answer = raw
-
-    elapsed = int((time.time() - t_start) * 1000)
-    usage = {
-        "promptTokens": len(prompt_ids),
-        "generatedTokens": gen_count,
-        "elapsedMs": elapsed,
-        "tokensPerSec": round(gen_count / max(elapsed / 1000, 1e-6), 2),
-        "mode": mode,
-    }
-    say({"type": "final", "answer": answer, "trace": trace, "usage": usage})
-
-
-def fields_complete(text: str) -> bool:
-    f = parse_fields(text)
-    return all(k in f for k in ("Known", "Goal", "Plan", "Expression")) and ("\n" in text.split("Expression:", 1)[-1] or len(text.splitlines()) > 4)
+        st = prev_text.lstrip()
+        if st.lower().startswith("confirm") and "\n" in st:
+            break
+    return prev_text.strip(), prompt_ids, gen_count
 
 
 def rss_mb():
@@ -276,11 +520,140 @@ def rss_mb():
     except OSError:
         pass
     return None
+
+
+def run_inference(question: str, mode: str = "v2", emit=None):
+    mode = mode if mode in ("v2", "single", "raw") else "v2"
+    sess, sp = _session, _sp
+    cur_mid = _loaded_model_id or _active_model_id
+    mcfg = catalog().get(cur_mid, {})
+    m_max_new = mcfg.get("max_new_tokens", MAX_NEW_TOKENS)
+    m_ctx = mcfg.get("ctx_len", CTX_LEN)
+    profile = mcfg.get("profile", "v2")
+
+    def gen(prompt, cb):
+        return generate_text(prompt, cb, sess=sess, sp=sp, max_new=m_max_new, ctx_len=m_ctx)
+
+    def say(ev):
+        if emit is not None:
+            emit(ev)
+
+    t0 = time.time()
+    tot_prompt_tok, tot_gen_tok = 0, 0
+
+    def usage_dict():
+        ms = int((time.time() - t0) * 1000)
+        return {"promptTokens": tot_prompt_tok, "generatedTokens": tot_gen_tok, "model": cur_mid,
+                "elapsedMs": ms, "tokensPerSec": round(tot_gen_tok / max(ms / 1000, 1e-6), 2), "mode": mode}
+
+    # Pure arithmetic fast-path (calculator only, no model call)
+    q_clean = question.strip().rstrip("？?").replace("=", "").replace("＝", "").strip()
+    if mode == "v2" and re.fullmatch(r"[0-9\s+\-*/().]+", q_clean) and re.search(r"[+\-*/]", q_clean):
+        say({"type": "stage", "stage": "fetching_tool", "label": "纯算式识别 · 直接调用计算器"})
+        say({"type": "tool_call", "round": 1, "tool": "calculator", "expression": q_clean})
+        try:
+            res = safe_calc(q_clean)
+            ok, err = True, None
+        except Exception as e:
+            res, ok, err = None, False, str(e)[:120]
+        say({"type": "tool_result", "round": 1, "ok": ok, "result": res, "error": err, "feedback": "calculator direct"})
+        say({"type": "final", "answer": str(res) if ok else None, "verified": ok, "self_corrected": False,
+             "rounds": 1, "reason": None if ok else "calc_error", "candidate_answer": None,
+             "trace": {"expression": q_clean, "tool_result": res}, "usage": usage_dict()})
+        return
+
+    if mode == "raw":
+        zh = bool(re.search(r"[\u4e00-\u9fff]", question))
+        full = f"用户：{question}\n助手：" if zh else f"User: {question}\nAssistant:"
+        say({"type": "round_start", "round": 1, "label": "Raw · 自由生成"})
+        p, _, gen = gen(full, lambda s: say({"type": "delta", "round": 1, "text": s}))
+        tot_prompt_tok += len(p); tot_gen_tok += gen
+        say({"type": "final", "answer": p, "verified": None, "self_corrected": False, "rounds": 1,
+             "trace": {"raw": p}, "usage": usage_dict()})
+        return
+
+    if profile == "legacy" and mode == "v2":
+        # Fallback single-pass calculator extraction for older non-v2 checkpoints
+        legacy_instr = (" Read the problem. On separate lines write Known, Goal, Plan, and Expression. "
+                        "Use +, -, *, / and parentheses for Expression.")
+        full = f"User: {question}{legacy_instr}\nAssistant:"
+        say({"type": "round_start", "round": 1, "label": f"Legacy 单轮抽取 ({cur_mid})"})
+        p, _, gen = gen(full, lambda s: say({"type": "delta", "round": 1, "text": s}))
+        tot_prompt_tok += len(p); tot_gen_tok += gen
+        expr = None
+        for line in p.splitlines():
+            if line.strip().startswith("Expression:"):
+                expr = line.split(":", 1)[1].strip()
+        try:
+            val = safe_calc(expr) if expr else None
+        except Exception:
+            val = None
+        say({"type": "final", "answer": str(val) if val is not None else p[:200], "verified": None,
+             "self_corrected": False, "rounds": 1, "trace": {"raw": p, "expression": expr}, "usage": usage_dict()})
+        return
+
+    # Round 1: calculator-first policy. We trust Expression (computed by calculator), NOT the model's mental-arithmetic Answer: line.
+    r1_label = "Attempt 1 · 条件抽取与计算器求值" if mode == "v2" else "单轮抽取与计算器求值"
+    say({"type": "round_start", "round": 1, "label": r1_label})
+    say({"type": "stage", "round": 1, "stage": "thinking", "label": "Round 1 · 模型正在列出 C1..Cn 与表达式…"})
+    a1, p1, g1 = gen(round1_prompt(question), lambda s: say({"type": "delta", "round": 1, "text": s}))
+    tot_prompt_tok += len(p1); tot_gen_tok += g1
+    say({"type": "stage", "round": 1, "stage": "verifying", "label": "Calculator · 正在计算 Expression 并做结构校验…"})
+    v1 = verify_attempt(a1, question)
+    non_slip1 = [i for i in v1["issues"] if i != "answer_mismatch"]
+    clean1 = not non_slip1 and v1["expr_value"] is not None
+    v_label1 = "PASS" if clean1 else ("CALC" if v1["expr_value"] is not None else "FAIL")
+    fb1 = v1["feedback"] + (" [已忽略模型 Answer 行口算偏差，以计算器 Expression 结果为准]" if "answer_mismatch" in v1["issues"] else "")
+    say({"type": "verify", "round": 1, "verdict": v_label1, "strict_verdict": v1["verdict"], "issue": v1["issue"], "feedback": fb1, "expr_value": v1["expr_value"]})
+    say({"type": "tool_result", "round": 1, "ok": v1["expr_value"] is not None, "result": v1["expr_value"], "feedback": fb1})
+
+    # Keep R1 whenever Expression is computable (measured best on held-out samples; avoid R2 overwriting good expressions)
+    if v1["expr_value"] is not None or mode == "single":
+        ans = num_str(v1["expr_value"]) if v1["expr_value"] is not None else None
+        say({"type": "final", "answer": ans, "verified": clean1, "self_corrected": False,
+             "rounds": 1, "reason": None if ans is not None else "no_expression",
+             "candidate_answer": None if ans is not None else (a1[:200] or None),
+             "note": "answer computed by calculator from Expression (mental Answer line ignored)",
+             "trace": {"attempts": [a1], "fields": v1["fields"], "expression": v1["fields"].get("Expression"),
+                       "tool_result": v1["expr_value"], "verdicts": [v_label1], "strict_verdicts": [v1["verdict"]], "feedback": [fb1]},
+             "usage": usage_dict()})
+        return
+
+    # Round 2: only triggered when Round 1 failed to produce any computable Expression
+    say({"type": "round_start", "round": 2, "label": "Attempt 2 · 首轮无有效算式，自动重试纠错"})
+    say({"type": "stage", "round": 2, "stage": "thinking", "label": "Round 2 · 首轮未给出可计算 Expression，正在重新生成…"})
+    a2, p2, g2 = gen(round2_prompt(question, a1, v1["feedback"]), lambda s: say({"type": "delta", "round": 2, "text": s}))
+    tot_prompt_tok += len(p2); tot_gen_tok += g2
+    say({"type": "stage", "round": 2, "stage": "verifying", "label": "Calculator · 复核第二轮 Expression…"})
+    v2 = verify_attempt(a2, question)
+    non_slip2 = [i for i in v2["issues"] if i != "answer_mismatch"]
+    clean2 = not non_slip2 and v2["expr_value"] is not None
+    v_label2 = "PASS" if clean2 else ("CALC" if v2["expr_value"] is not None else "FAIL")
+    fb2 = v2["feedback"] + (" [已忽略模型 Answer 行口算偏差]" if "answer_mismatch" in v2["issues"] else "")
+    say({"type": "verify", "round": 2, "verdict": v_label2, "strict_verdict": v2["verdict"], "issue": v2["issue"], "feedback": fb2, "expr_value": v2["expr_value"]})
+    say({"type": "tool_result", "round": 2, "ok": v2["expr_value"] is not None, "result": v2["expr_value"], "feedback": fb2})
+
+    if v2["expr_value"] is not None:
+        ans = num_str(v2["expr_value"])
+        say({"type": "final", "answer": ans, "verified": clean2, "self_corrected": True,
+             "rounds": 2, "reason": None, "candidate_answer": None,
+             "note": "answer computed by calculator from Round-2 Expression",
+             "trace": {"attempts": [a1, a2], "fields": v2["fields"], "expression": v2["fields"].get("Expression"),
+                       "tool_result": v2["expr_value"], "verdicts": [v_label1, v_label2], "feedback": [fb1, fb2]},
+             "usage": usage_dict()})
+    else:
+        say({"type": "final", "answer": None, "verified": False, "self_corrected": False,
+             "rounds": 2, "reason": "verification_failed", "candidate_answer": None,
+             "trace": {"attempts": [a1, a2], "fields": v2["fields"], "expression": v2["fields"].get("Expression"),
+                       "tool_result": None, "verdicts": [v_label1, v_label2], "feedback": [fb1, fb2]},
+             "usage": usage_dict()})
+
+
 HTML_PAGE = r"""<!doctype html>
 <html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>EAA Studio</title>
+<title>EAA Studio · v2 Self-Correcting</title>
 <style>
-:root{color-scheme:dark;--bg:#0a0d14;--sb:#0e131d;--panel:#121826;--border:#222b3d;--text:#e8edf7;--muted:#8b97ab;--acc:#4f7cff;--acc2:#7c5cff;--ok:#34d399;--err:#f87171;--warn:#fbbf24}
+:root{color-scheme:dark;--bg:#0a0d14;--sb:#0e131d;--panel:#121826;--border:#222b3d;--text:#e8edf7;--muted:#8b97ab;--acc:#4f7cff;--ok:#34d399;--err:#f87171;--warn:#fbbf24}
 *{box-sizing:border-box}
 body{margin:0;font-family:Inter,system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);display:flex;height:100vh;overflow:hidden}
 aside{width:236px;background:var(--sb);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:18px 14px}
@@ -300,46 +673,44 @@ main{flex:1;display:flex;flex-direction:column;min-width:0}
 header{display:flex;align-items:center;gap:10px;padding:14px 24px;border-bottom:1px solid var(--border);background:rgba(12,16,25,.8)}
 header h1{font-size:15px;margin:0;font-weight:700}
 .badge{font-size:11px;padding:3px 9px;border-radius:999px;background:#182236;color:#9bb8ff;border:1px solid #24324d}
+.badge.ok{background:rgba(52,211,153,.12);color:var(--ok);border-color:rgba(52,211,153,.35)}
+.badge.warn{background:rgba(251,191,36,.12);color:var(--warn);border-color:rgba(251,191,36,.35)}
 .spacer{flex:1}
 select,input{background:#0e1420;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 11px;font-size:13px;outline:none}
 #chat{flex:1;overflow-y:auto;padding:24px}
-.wrap{max-width:820px;margin:0 auto}
+.wrap{max-width:860px;margin:0 auto}
 .hero{text-align:center;padding:42px 16px 26px}
 .hero h2{font-size:24px;margin:0 0 8px}
 .hero p{color:var(--muted);font-size:14px;margin:0 0 22px}
-.ex-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;max-width:640px;margin:0 auto}
+.ex-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;max-width:680px;margin:0 auto}
 .ex{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:13px 15px;text-align:left;font-size:13px;color:#c7d4ea;transition:.15s}
 .ex:hover{border-color:#3b568c;background:#172035}
 .ex b{display:block;font-size:11px;color:var(--muted);font-weight:600;margin-bottom:5px}
 .msg{margin-bottom:20px}
 .msg.user{display:flex;justify-content:flex-end}
 .msg.user .bubble{background:linear-gradient(135deg,#2c52b8,#4438a8);color:#fff;padding:11px 15px;border-radius:14px 14px 3px 14px;max-width:75%;font-size:14px;line-height:1.55;white-space:pre-wrap}
-.card{background:var(--panel);border:1px solid var(--border);border-radius:14px 14px 14px 4px;padding:14px 16px;max-width:92%}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:14px 14px 14px 4px;padding:14px 16px;max-width:94%}
 .status-row{display:flex;align-items:center;gap:8px;font-size:12.5px;color:#a9b9d6;margin-bottom:10px}
 .spin{width:14px;height:14px;border:2px solid #34415e;border-top-color:#7aa2ff;border-radius:50%;animation:sp .8s linear infinite;flex-shrink:0}
 @keyframes sp{to{transform:rotate(360deg)}}
-.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex-shrink:0}
-.dot.err{background:var(--err)}
 details.think{border:1px solid var(--border);background:#0e141f;border-radius:10px;margin-bottom:10px;overflow:hidden}
 details.think summary{cursor:pointer;padding:8px 12px;font-size:12.5px;color:#a9b9d6;font-weight:600;list-style:none;display:flex;align-items:center;gap:7px}
 details.think summary::before{content:"▸";transition:.15s;color:#6f86ad}
 details.think[open] summary::before{transform:rotate(90deg)}
-.think-body{padding:0 12px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;line-height:1.6;color:#b9c8e2;white-space:pre-wrap;word-break:break-word;max-height:260px;overflow-y:auto}
-.tool-card{border:1px solid #283657;background:#101829;border-radius:10px;margin-bottom:10px;overflow:hidden}
-.tool-head{display:flex;align-items:center;gap:8px;padding:8px 12px;font-size:12px;font-weight:600;color:#9fc0ff;border-bottom:1px solid #1d2a44}
-.tool-badge{margin-left:auto;font-size:11px;padding:2px 8px;border-radius:99px;background:#23304d;color:#9fc0ff}
-.tool-badge.done{background:rgba(52,211,153,.14);color:var(--ok)}
-.tool-badge.err{background:rgba(248,113,113,.14);color:var(--err)}
-.tool-body{padding:10px 12px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px;color:#d5e2ff}
-.tool-body .kv{display:flex;justify-content:space-between;padding:3px 0}
-.tool-body .k{color:#7f8ea8}
+.think-body{padding:0 12px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.6;color:#b9c8e2;white-space:pre-wrap;word-break:break-word;max-height:240px;overflow-y:auto}
+.attempt{border:1px solid #2a3857;background:#0f1624;border-radius:11px;margin-bottom:10px;padding:10px 12px}
+.att-head{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700;color:#a9c4ff;margin-bottom:8px}
+.ver-box{border-radius:9px;padding:9px 11px;font-size:12px;line-height:1.55;margin-top:6px;font-family:ui-monospace,Menlo,monospace}
+.ver-box.pass{background:rgba(52,211,153,.09);border:1px solid rgba(52,211,153,.35);color:#a7f3d0}
+.ver-box.fail{background:rgba(251,113,113,.09);border:1px solid rgba(251,113,113,.35);color:#fecaca}
 .final{padding:12px 14px;border-radius:11px;background:#0f1b2e;border:1px solid #1f3559;font-size:16px;font-weight:600;color:#e8f1ff;word-break:break-word;white-space:pre-wrap}
-.final-label{font-size:11px;color:#7f9bd1;font-weight:700;letter-spacing:.6px;margin-bottom:4px}
+.final.failed{background:#23141b;border-color:#5a2434;color:#fecaca}
+.final-label{font-size:11px;color:#7f9bd1;font-weight:700;letter-spacing:.6px;margin-bottom:5px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .meta{font-size:11.5px;color:var(--muted);margin-top:9px}
 .typing::after{content:"▍";color:#6ea0ff;animation:blink 1s steps(1) infinite}
 @keyframes blink{50%{opacity:0}}
 footer{padding:12px 24px 16px;background:linear-gradient(180deg,transparent,#0a0d14 30%)}
-.composer{max-width:820px;margin:0 auto;background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:12px;box-shadow:0 8px 30px rgba(0,0,0,.25)}
+.composer{max-width:860px;margin:0 auto;background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:12px;box-shadow:0 8px 30px rgba(0,0,0,.25)}
 textarea{width:100%;background:transparent;border:0;color:var(--text);font-family:inherit;font-size:14px;resize:none;min-height:44px;max-height:160px;outline:none;line-height:1.5}
 .c-row{display:flex;align-items:center;gap:8px;margin-top:8px}
 .hint{font-size:11px;color:var(--muted)}
@@ -353,7 +724,7 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
 </style></head><body>
 <aside>
   <div class="brand">EAA Studio</div>
-  <div class="sub">Experience-Adaptive Agent</div>
+  <div class="sub">Experience-Adaptive Agent · v2</div>
   <button class="btn ghost" id="newChat" style="width:100%">＋ 新建会话</button>
   <div style="margin-top:14px;font-size:11px;color:var(--muted);padding:0 4px">会话记录</div>
   <div id="sessList"></div>
@@ -368,20 +739,25 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
 <main>
   <header>
     <h1>Problem Solver</h1>
-    <span class="badge">95M · repair-SFT · int8</span>
+    <span class="badge" id="modelBadge">NLA-v2.1-Pro · int8</span>
     <div class="spacer"></div>
+    <select id="modelSel" title="切换推理模型（切换时先释放旧模型内存）">
+      <option value="95m-v2">NLA-v2.1-Pro (95M)</option>
+      <option value="30m-flash">30M · Flash 蒸馏学生 (预留)</option>
+    </select>
     <select id="mode" title="推理模式">
-      <option value="tool">Tool · 结构化+计算器</option>
-      <option value="raw">Raw · 直接生成</option>
+      <option value="v2">v2 · 计算器求值（无算式自动纠错）</option>
+      <option value="single">单轮 · 仅首轮计算器求值</option>
+      <option value="raw">Raw · 自由生成</option>
     </select>
     <button class="btn ghost sm" id="topKeyBtn">API Key</button>
   </header>
   <div id="chat"><div class="wrap" id="messages"></div></div>
   <footer>
     <div class="composer">
-      <textarea id="input" placeholder="输入数学或推理问题…（Enter 发送，Shift+Enter 换行）"></textarea>
+      <textarea id="input" placeholder="输入数学问题（建议带数字条件的中文或英文应用题，或直接输入算式）…"></textarea>
       <div class="c-row">
-        <span class="hint">支持 Thinking 过程与 Calculator 工具调用实时展示</span>
+        <span class="hint">以计算器计算的 Expression 为准（忽略模型口算 Answer 行）；首轮无有效算式时自动进入第二轮</span>
         <div class="spacer"></div>
         <button class="btn ghost sm" id="stopBtn" style="display:none">停止</button>
         <button class="btn" id="sendBtn">发送</button>
@@ -408,13 +784,14 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
 
 <script>
 const $=id=>document.getElementById(id);
-let history=JSON.parse(localStorage.getItem("eea_sessions")||"[]");
+let history=JSON.parse(localStorage.getItem("eea_sessions_v2")||"[]");
 let activeId=null, ctrl=null;
 
-function saveSessions(){localStorage.setItem("eea_sessions",JSON.stringify(history.slice(-20)));}
+function saveSessions(){try{localStorage.setItem("eea_sessions_v2",JSON.stringify(history.slice(-15)));}catch(e){}}
 function getKey(){return localStorage.getItem("eea_key")||"";}
 function setKey(k){localStorage.setItem("eea_key",k); refreshKeyShort();}
 function refreshKeyShort(){const k=getKey(); $("keyShort").textContent=k?(k.length>14?k.slice(0,7)+"…"+k.slice(-4):k):"未设置";}
+function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
 
 function renderSess(){
   const box=$("sessList"); box.innerHTML="";
@@ -426,109 +803,121 @@ function renderSess(){
   }
 }
 
+function renderHero(){
+  $("messages").innerHTML=`<div class="hero"><h2>EAA Studio · Self-Correcting Solver</h2>
+  <p>条件抽取（C1..Cn）→ 符号校验与逆运算 → 首轮失败自动触发第二轮自纠</p>
+  <div class="ex-grid">
+    <button class="ex" data-q="1+2=?"><b>纯算式快速通道</b>1+2=?</button>
+    <button class="ex" data-q="Depot 42 had 86 items. It received 17 and later shipped 23. How many remain?"><b>多步条件（英文）</b>Depot 42 had 86 items. It received 17 and later shipped 23. How many remain?</button>
+    <button class="ex" data-q="Solve 4x+7=35"><b>一元一次方程</b>Solve 4x+7=35</button>
+    <button class="ex" data-q="仓库编号42原有86件，收到17件后又发出23件。还剩多少件？"><b>多步条件（中文）</b>仓库编号42原有86件，收到17件后又发出23件。还剩多少件？</button>
+  </div></div>`;
+  document.querySelectorAll(".ex").forEach(b=>b.onclick=()=>{$("input").value=b.dataset.q; send();});
+}
+
 function renderChat(){
   const box=$("messages"); box.innerHTML="";
   const sess=history.find(s=>s.id===activeId);
   if(!sess||!sess.msgs.length){renderHero();return;}
   for(const m of sess.msgs){
-    if(m.role==="user") addUserBubble(m.text);
-    else addAssistantCard(m);
+    if(m.role==="user"){
+      const w=document.createElement("div"); w.className="msg user";
+      w.innerHTML='<div class="bubble"></div>'; w.querySelector(".bubble").textContent=m.text;
+      box.appendChild(w);
+    }else{
+      const card=addAssistantCard();
+      for(const ev of (m.events||[])) card.apply(ev,false);
+      card.finishRender(m);
+    }
   }
   scrollBottom();
 }
 
-function renderHero(){
-  const box=$("messages");
-  box.innerHTML=`<div class="hero"><h2>EAA Studio · Problem Solver</h2>
-  <p>实时展示模型思考（Thinking）与工具调用（Calculator Tool）过程</p>
-  <div class="ex-grid">
-    <button class="ex" data-q="Solve (24 * 7) + 18"><b>Arithmetic</b>Solve (24 * 7) + 18</button>
-    <button class="ex" data-q="A shop has 116 apples. It receives 21 more and sells 12. How many remain?"><b>Word problem</b>商店有 116 个苹果，进 21 个又卖 12 个，剩多少？</button>
-    <button class="ex" data-q="Solve 3x+5=20"><b>Algebra</b>Solve 3x+5=20</button>
-    <button class="ex" data-q="What is 8 * 4 + 6?"><b>Arithmetic</b>What is 8 * 4 + 6?</button>
-  </div></div>`;
-  box.querySelectorAll(".ex").forEach(b=>b.onclick=()=>{$("input").value=b.dataset.q; send();});
-}
-
 function scrollBottom(){const c=$("chat"); c.scrollTop=c.scrollHeight;}
 
-function addUserBubble(text){
-  const wrap=document.createElement("div"); wrap.className="msg user";
-  wrap.innerHTML='<div class="bubble"></div>'; wrap.querySelector(".bubble").textContent=text;
-  $("messages").appendChild(wrap);
-}
-
-function addAssistantCard(m){
-  if(!$("messages").querySelector(".msg.assistant") && m.livePlaceholder){
-    const hero=$("messages").querySelector(".hero"); if(hero)hero.remove();
-  }
+function addAssistantCard(){
   const msg=document.createElement("div"); msg.className="msg assistant";
   msg.innerHTML=`<div class="card">
-    <div class="status-row"><span class="spin"></span><span class="st-text">Thinking · 模型正在思考…</span></div>
-    <details class="think" open><summary>Thinking</summary><div class="think-body"></div></details>
-    <div class="tool-slot"></div>
-    <div class="final-wrap" style="display:none"><div class="final-label">ANSWER</div><div class="final"></div></div>
+    <div class="status-row"><span class="spin"></span><span class="st-text">Thinking · 准备中…</span></div>
+    <div class="rounds-slot"></div>
+    <div class="final-wrap" style="display:none;margin-top:6px"></div>
     <div class="meta" style="display:none"></div>
   </div>`;
+  const st={spin:msg.querySelector(".spin"), st:msg.querySelector(".st-text"), slot:msg.querySelector(".rounds-slot"),
+            fw:msg.querySelector(".final-wrap"), meta:msg.querySelector(".meta")};
+  const rounds={};
+  let lastRound=1, lastFinal=null;
   $("messages").appendChild(msg);
-  const el={
-    root:msg, spin:msg.querySelector(".spin"), st:msg.querySelector(".st-text"),
-    think:msg.querySelector(".think"), thinkBody:msg.querySelector(".think-body"),
-    toolSlot:msg.querySelector(".tool-slot"), fw:msg.querySelector(".final-wrap"), fin:msg.querySelector(".final"),
-    meta:msg.querySelector(".meta")
-  };
-  let thinkText=m.think||"";
-  let toolCard=null;
-  el.thinkBody.textContent=thinkText||"…";
-  if(m.answer!==undefined){showFinal(el,m.answer,m.usage);}
+
+  function ensureRound(r){
+    r=r||lastRound||1; lastRound=r;
+    if(!rounds[r]){
+      const div=document.createElement("div"); div.className="attempt";
+      div.innerHTML=`<div class="att-head"><span class="att-title">Attempt ${r}</span><span class="spacer" style="flex:1"></span><span class="att-badge badge"></span></div>
+        <details class="think" open><summary>Thinking / Output</summary><div class="think-body"></div></details>
+        <div class="ver-slot"></div>`;
+      st.slot.appendChild(div);
+      rounds[r]={title:div.querySelector(".att-title"), badge:div.querySelector(".att-badge"),
+                 body:div.querySelector(".think-body"), think:div.querySelector(".think"), ver:div.querySelector(".ver-slot"), text:""};
+    }
+    return rounds[r];
+  }
+
+  function apply(ev,persist){
+    if(ev.type==="round_start"){
+      lastRound=ev.round; const R=ensureRound(ev.round);
+      R.title.textContent=ev.label||("Attempt "+ev.round);
+      st.st.textContent=ev.label||("Attempt "+ev.round);
+    }else if(ev.type==="stage"){
+      st.st.textContent=ev.label||ev.stage;
+      ensureRound(ev.round).think.classList.add("typing");
+    }else if(ev.type==="delta"){
+      const R=ensureRound(ev.round);
+      R.text+=ev.text||""; R.body.textContent=R.text; R.body.scrollTop=R.body.scrollHeight;
+    }else if(ev.type==="verify"){
+      const R=ensureRound(ev.round);
+      R.think.classList.remove("typing");
+      const pass=ev.verdict==="PASS"||ev.verdict==="CALC";
+      R.badge.textContent=ev.verdict; R.badge.className="badge "+(pass?"ok":"warn");
+      const box=document.createElement("div"); box.className="ver-box "+(pass?"pass":"fail");
+      box.innerHTML=`<b>${esc(ev.verdict)}</b> · issue=${esc(ev.issue)} · expr_value=${esc(ev.expr_value)}<br><span style="opacity:.85">${esc(ev.feedback)}</span>`;
+      R.ver.innerHTML=""; R.ver.appendChild(box);
+    }else if(ev.type==="tool_call"){
+      st.st.textContent="Fetching tool · calculator";
+    }else if(ev.type==="final"){
+      lastFinal=ev;
+      st.spin.style.display="none"; st.st.textContent=ev.self_corrected?"Completed · Self-corrected":"Completed";
+      renderFinal(ev);
+    }else if(ev.type==="error"){
+      st.spin.style.display="none"; st.st.textContent="Error"; st.st.style.color="#f87171";
+      st.fw.style.display="block"; st.fw.innerHTML=`<div class="final failed">${esc(ev.message||"error")}</div>`;
+    }
+    if(persist) scrollBottom();
+  }
+
+  function renderFinal(ev){
+    st.fw.style.display="block";
+    let badges="";
+    if(ev.verified===true) badges+=`<span class="badge ok">Verified PASS</span>`;
+    if(ev.verified===false) badges+=`<span class="badge warn">Verified FAIL</span>`;
+    if(ev.self_corrected) badges+=`<span class="badge ok">Self-corrected</span>`;
+    const failed=!ev.verified && ev.reason!=="calc_error" && ev.answer==null;
+    let main=ev.answer!=null?esc(ev.answer):(ev.candidate_answer!=null?`未给出确定答案（候选值：${esc(ev.candidate_answer)}）`:"验证未通过，已拦截错误答案");
+    st.fw.innerHTML=`<div class="final-label"><span>FINAL ANSWER</span>${badges}</div><div class="final${failed?" failed":""}">${main}</div>`;
+    if(ev.usage){
+      st.meta.style.display="block";
+      st.meta.textContent=`${ev.usage.elapsedMs} ms · prompt ${ev.usage.promptTokens} tok · 生成 ${ev.usage.generatedTokens} tok · ${ev.usage.tokensPerSec||"?"} tok/s · ${ev.rounds||1} 轮`;
+    }
+  }
 
   return {
-    el,
-    onEvent(ev){
-      if(ev.type==="stage"){
-        el.st.textContent=ev.label;
-        el.think.classList.add("typing");
-      }else if(ev.type==="delta"){
-        if(el.st.textContent.startsWith("Thinking")) el.st.textContent="Thinking · 正在生成推理过程…";
-        thinkText+=ev.text;
-        el.thinkBody.textContent=thinkText||"…";
-        el.thinkBody.scrollTop=el.thinkBody.scrollHeight;
-      }else if(ev.type==="tool_call"){
-        el.think.classList.remove("typing");
-        toolCard=document.createElement("div"); toolCard.className="tool-card";
-        toolCard.innerHTML=`<div class="tool-head"><span>🔧 Fetching tool · calculator</span><span class="tool-badge">calling…</span></div>
-          <div class="tool-body"><div class="kv"><span class="k">expression</span><span class="expr"></span></div><div class="res"></div></div>`;
-        toolCard.querySelector(".expr").textContent=ev.expression;
-        el.toolSlot.appendChild(toolCard);
-        scrollBottom();
-      }else if(ev.type==="tool_result" && toolCard){
-        const b=toolCard.querySelector(".tool-badge");
-        if(ev.ok){b.textContent="tool ok";b.className="tool-badge done";}else{b.textContent="tool error";b.className="tool-badge err";}
-        const r=toolCard.querySelector(".res");
-        r.innerHTML=`<div class="kv" style="margin-top:6px"><span class="k">result</span><b style="color:${ev.ok?'#34d399':'#f87171'}"></b></div>`;
-        r.querySelector("b").textContent=ev.ok?String(ev.result):String(ev.error);
-        scrollBottom();
-      }else if(ev.type==="final"){
-        el.think.classList.remove("typing");
-        el.spin.style.display="none"; el.st.textContent="Completed";
-        showFinal(el,ev.answer,ev.usage);
-        if(m){m.think=thinkText;m.answer=ev.answer;m.usage=ev.usage;m.done=true;saveSessions();}
-      }else if(ev.type==="error"){
-        el.think.classList.remove("typing"); el.spin.style.display="none";
-        el.st.textContent="Error"; el.st.style.color="#f87171"; el.thinkBody.textContent=ev.message||"error";
-      }
-      scrollBottom();
-    }
+    apply,
+    finishRender(m){
+      if(m.done && lastFinal) renderFinal(lastFinal);
+      else if(!m.done){st.spin.style.display="none";st.st.textContent="未完成";}
+    },
+    onEvent(ev,m){ apply(ev,true); if(m){m.events=m.events||[]; m.events.push(ev); if(ev.type==="final")m.done=true; saveSessions();} }
   };
-}
-
-function showFinal(el,answer,usage){
-  el.fw.style.display="block"; el.fin.textContent=answer;
-  el.spin.style.display="none"; el.st.textContent="Completed";
-  if(usage){
-    el.meta.style.display="block";
-    el.meta.textContent=`${usage.elapsedMs} ms · prompt ${usage.promptTokens} tok · 生成 ${usage.generatedTokens} tok · ${usage.tokensPerSec||"?"} tok/s · ${usage.mode}`;
-  }
 }
 
 async function send(){
@@ -540,18 +929,21 @@ async function send(){
   if(!sess){sess={id:Date.now().toString(),title:q.slice(0,24),msgs:[]};history.push(sess);activeId=sess.id;}
   if(!sess.msgs.length && $("messages").querySelector(".hero")) renderChat();
   sess.msgs.push({role:"user",text:q});
-  const msg={role:"assistant",think:"",answer:undefined,usage:null,livePlaceholder:true};
+  const msg={role:"assistant",events:[],done:false};
   sess.msgs.push(msg); saveSessions();
-  $("input").value=""; renderSess(); renderChat();
-
-  const card=addAssistantCard(msg);
+  $("input").value=""; renderSess();
+  const hero=$("messages").querySelector(".hero"); if(hero)hero.remove();
+  const w=document.createElement("div"); w.className="msg user"; w.innerHTML='<div class="bubble"></div>';
+  w.querySelector(".bubble").textContent=q; $("messages").appendChild(w);
+  const card=addAssistantCard();
+  scrollBottom();
   $("sendBtn").style.display="none"; $("stopBtn").style.display="inline-block";
   ctrl=new AbortController();
   try{
-    const r=await fetch("/v1/stream",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+key},body:JSON.stringify({question:q,mode:$("mode").value}),signal:ctrl.signal});
+    const r=await fetch("/v1/stream",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+key},body:JSON.stringify({question:q,mode:$("mode").value,model_id:$("modelSel").value}),signal:ctrl.signal});
     if(!r.ok){
       let d={}; try{d=await r.json();}catch(e){}
-      card.onEvent({type:"error",message:d.error||("HTTP "+r.status+(r.status===401?"（API Key 无效）":""))});
+      card.onEvent({type:"error",message:d.error||("HTTP "+r.status+(r.status===401?"（API Key 无效）":""))},msg);
       return;
     }
     const reader=r.body.getReader(), dec=new TextDecoder(); let buf="";
@@ -562,15 +954,14 @@ async function send(){
       while((idx=buf.indexOf("\n\n"))>=0){
         const chunk=buf.slice(0,idx); buf=buf.slice(idx+2);
         const line=chunk.split("\n").find(l=>l.startsWith("data: "));
-        if(line){try{card.onEvent(JSON.parse(line.slice(6)));}catch(e){}}
+        if(line){try{card.onEvent(JSON.parse(line.slice(6)),msg);}catch(e){}}
       }
     }
   }catch(e){
-    if(e.name!=="AbortError")card.onEvent({type:"error",message:String(e)});
-    else{card.el.st.textContent="Stopped";card.el.spin.style.display="none";}
+    if(e.name!=="AbortError")card.onEvent({type:"error",message:String(e)},msg);
+    else{card.apply({type:"error",message:"Stopped by user"},false);}
   }finally{
     $("sendBtn").style.display="inline-block"; $("stopBtn").style.display="none"; ctrl=null;
-    renderChat();
   }
 }
 
@@ -601,7 +992,7 @@ $("adminListBtn").onclick=async()=>{
     const btn=document.createElement("button"); btn.className="btn ghost sm"; btn.textContent="吊销";
     btn.onclick=async()=>{
       await fetch("/ui/keys/revoke",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+k},body:JSON.stringify({prefix:item.prefix})});
-      btn.onclick&&$("adminListBtn").click();
+      $("adminListBtn").click();
     };
     div.appendChild(btn); box.appendChild(div);
   }
@@ -612,7 +1003,40 @@ $("stopBtn").onclick=()=>{if(ctrl)ctrl.abort();};
 $("input").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send();}});
 $("newChat").onclick=()=>{if(ctrl)ctrl.abort();activeId=null;renderSess();renderChat();};
 
-refreshKeyShort(); renderSess(); renderChat();
+async function loadModels(){
+  const key=getKey(); if(!key) return;
+  try{
+    const r=await fetch("/v1/models",{headers:{"Authorization":"Bearer "+key}});
+    if(!r.ok)return;
+    const d=await r.json(), sel=$("modelSel");
+    sel.innerHTML="";
+    for(const m of d.models){
+      const o=document.createElement("option"); o.value=m.id;
+      o.textContent=m.label+(m.loaded_in_memory?" · 已加载":"")+(m.planned?"":"");
+      sel.appendChild(o);
+    }
+    sel.value=d.active;
+    const cur=d.models.find(m=>m.id===d.active);
+    if(cur) $("modelBadge").textContent=cur.label.split(" (")[0]+" · int8";
+  }catch(e){}
+}
+$("modelSel").onchange=async()=>{
+  const key=getKey(); if(!key){openKey();loadModels();return;}
+  const target=$("modelSel").value; $("modelSel").disabled=true;
+  const prevText=$("topKeyBtn").textContent; $("topKeyBtn").textContent="切换模型中…";
+  try{
+    const r=await fetch("/v1/models/select",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+key},body:JSON.stringify({model_id:target})});
+    const d=await r.json();
+    if(!r.ok){alert("模型切换失败："+(d.error||r.status)); await loadModels(); return;}
+    if(d.rss_before_mb&&d.rss_now_mb) $("topKeyBtn").textContent=`内存 ${d.rss_before_mb}→${d.rss_now_mb}MB`;
+    else $("topKeyBtn").textContent=prevText;
+    setTimeout(()=>{$("topKeyBtn").textContent="API Key";},6000);
+    await loadModels();
+  }catch(e){alert("模型切换请求异常："+e); await loadModels();}
+  finally{$("modelSel").disabled=false;$("topKeyBtn").textContent=$("topKeyBtn").textContent.startsWith("内存")?$("topKeyBtn").textContent:prevText;}
+};
+
+refreshKeyShort(); renderSess(); renderChat(); loadModels();
 </script></body></html>"""
 
 
@@ -655,7 +1079,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/", "/ui", "/index.html"):
             self._send_html(HTML_PAGE)
         elif self.path == "/health":
-            self._send(200, {"ok": True, "rss_mb": rss_mb()})
+            self._send(200, {"ok": True, "rss_mb": rss_mb(), "active_model": _active_model_id,
+                             "loaded_model": _loaded_model_id})
+        elif self.path == "/v1/models":
+            self._send(200, list_models())
         else:
             self._send(404, {"error": "not found"})
 
@@ -667,7 +1094,43 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError) as e:
             raise ClientGone() from e
 
+    def _maybe_switch_locked(self, body: dict):
+        if not isinstance(body, dict):
+            return
+        mid = body.get("model_id")
+        if mid and isinstance(mid, str) and mid != _active_model_id:
+            if not ALLOW_MODEL_SWITCH:
+                raise RuntimeError("model switching is disabled on this server")
+            _switch_model_locked(mid)
+
     def do_POST(self):
+        if self.path == "/v1/models/select":
+            if ALLOW_MODEL_SWITCH is False:
+                self._send(403, {"error": "model switching disabled"})
+                return
+            if MODEL_SWITCH_ADMIN_ONLY:
+                if not self._is_admin():
+                    self._send(403, {"error": "admin key required to switch model"})
+                    return
+            elif not valid_key(self._bearer()):
+                self._send(401, {"error": "unauthorized"})
+                return
+            body = self._read_json()
+            mid = body.get("model_id") if isinstance(body, dict) else None
+            if not mid or not isinstance(mid, str):
+                self._send(400, {"error": "model_id required"})
+                return
+            try:
+                res = switch_model(mid)
+            except ValueError as e:
+                self._send(400, {"error": str(e)})
+                return
+            except Exception as e:
+                self._send(500, {"error": str(e)[:240], "active": _active_model_id})
+                return
+            self._send(200, res)
+            return
+
         if self.path == "/ui/keys":
             body = self._read_json()
             try:
@@ -709,7 +1172,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             body = self._read_json()
             prompt = body.get("question", "") if isinstance(body, dict) else ""
-            mode = body.get("mode", "tool") if isinstance(body, dict) else "tool"
+            mode = body.get("mode", "v2") if isinstance(body, dict) else "v2"
             if not isinstance(prompt, str) or not prompt.strip():
                 self._send(400, {"error": "question required"})
                 return
@@ -722,6 +1185,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             try:
                 with _lock:
+                    self._maybe_switch_locked(body)
                     run_inference(prompt, mode, emit=self._sse)
             except ClientGone:
                 print("client disconnected during stream", flush=True)
@@ -739,7 +1203,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             body = self._read_json()
             prompt = body.get("question", "") if isinstance(body, dict) else ""
-            mode = body.get("mode", "tool") if isinstance(body, dict) else "tool"
+            mode = body.get("mode", "v2") if isinstance(body, dict) else "v2"
             if not isinstance(prompt, str) or not prompt.strip():
                 self._send(400, {"error": "question required"})
                 return
@@ -749,12 +1213,16 @@ class Handler(BaseHTTPRequestHandler):
                     final.update(ev)
             try:
                 with _lock:
+                    self._maybe_switch_locked(body)
                     run_inference(prompt, mode, emit=capture)
             except Exception as e:
                 print("error:", repr(e), flush=True)
                 self._send(500, {"error": "inference failed"})
                 return
-            self._send(200, {"ok": True, "answer": final.get("answer"), "trace": final.get("trace"), "usage": final.get("usage")})
+            self._send(200, {"ok": True, "answer": final.get("answer"), "verified": final.get("verified"),
+                             "self_corrected": final.get("self_corrected"), "reason": final.get("reason"),
+                             "candidate_answer": final.get("candidate_answer"),
+                             "trace": final.get("trace"), "usage": final.get("usage")})
             return
 
         self._send(404, {"error": "not found"})
@@ -764,3 +1232,4 @@ if __name__ == "__main__":
     init()
     print("listening on", PORT, flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+
