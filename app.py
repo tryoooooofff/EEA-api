@@ -277,11 +277,39 @@ def verify_attempt(text, question):
     if missing:
         issues.append("missing_condition")
 
+    # Duplicate condition value: same number extracted into more Ci lines than it appears in the problem
+    non_dist_list = [c[1] for c in non_dist]
+    dup_vals = []
+    for v in sorted(non_dist_vals):
+        c_cnt = sum(1 for x in non_dist_list if abs(x - v) < 1e-6)
+        q_cnt = sum(1 for x in q_nums if abs(x - v) < 1e-6)
+        if c_cnt > max(q_cnt, 1):
+            dup_vals.append(num_str(v))
+    if dup_vals:
+        issues.append("duplicate_condition_value")
+
+    # Expression repeats a condition operand more times than available Ci conditions
+    repeat_vals = []
+    if expr:
+        for v in sorted(non_dist_vals):
+            if round(v, 4) in {round(c, 4) for c in EXPR_CONSTANTS}:
+                continue
+            c_cnt = sum(1 for x in non_dist_list if abs(x - v) < 1e-6)
+            e_cnt = sum(1 for x in expr_nums if abs(x - v) < 1e-6)
+            if c_cnt > 0 and e_cnt > c_cnt:
+                repeat_vals.append(num_str(v))
+    if repeat_vals:
+        issues.append("expr_repeats_condition")
+
     verdict = "PASS" if not issues else "FAIL"
     if "calc_error" in issues or "no_expression" in issues:
         issue = "calc_error"
     elif missing:
         issue = "missing_condition"
+    elif dup_vals:
+        issue = "duplicate_condition_value"
+    elif repeat_vals:
+        issue = "expr_repeats_condition"
     elif "expr_not_from_conditions" in issues:
         issue = "expr_mismatch"
     elif not count_ok:
@@ -302,12 +330,15 @@ def verify_attempt(text, question):
         f"verify={'pass' if verify_ok else ('fail' if verify_ok is False else 'none')}; "
         f"type={'ok' if type_ok else 'fail'}; "
         f"missing_numbers=[{', '.join(missing)}]; "
+        f"duplicate_conditions=[{', '.join(dup_vals)}]; "
+        f"repeated_operands=[{', '.join(repeat_vals)}]; "
         f"verdict={verdict}; issue={issue}"
     )
     return {
         "verdict": verdict, "feedback": feedback, "expr_value": expr_value,
         "issues": issues, "issue": issue, "fields": fields, "conds": conds,
-        "missing": missing, "type_ok": type_ok, "verify_ok": verify_ok, "count_ok": count_ok,
+        "missing": missing, "dup_vals": dup_vals, "repeat_vals": repeat_vals,
+        "type_ok": type_ok, "verify_ok": verify_ok, "count_ok": count_ok,
     }
 
 
@@ -536,7 +567,8 @@ def pick_from_verify(v: dict):
     except Exception:
         ans_v = None
     iss = set(v.get("issues", []))
-    expr_untrusted = bool({"verify_fail", "no_verify", "calc_error", "expr_not_from_conditions", "cond_not_in_problem"} & iss)
+    expr_untrusted = bool({"verify_fail", "no_verify", "calc_error", "expr_not_from_conditions",
+                           "cond_not_in_problem", "duplicate_condition_value", "expr_repeats_condition"} & iss)
     if expr_v is not None and (not expr_untrusted or ans_v is None):
         alt = ans_v if (ans_v is not None and abs(ans_v - expr_v) > 1e-6) else None
         return expr_v, alt, "calculator_expression"
