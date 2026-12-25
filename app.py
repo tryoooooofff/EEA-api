@@ -766,10 +766,12 @@ select,input{background:#0e1420;color:var(--text);border:1px solid var(--border)
 .spin{width:14px;height:14px;border:2px solid #34415e;border-top-color:#7aa2ff;border-radius:50%;animation:sp .8s linear infinite;flex-shrink:0}
 @keyframes sp{to{transform:rotate(360deg)}}
 details.think{border:0;background:transparent;margin-bottom:6px}
-details.think summary{cursor:pointer;padding:3px 0;font-size:12px;color:#8b97ab;font-weight:500;list-style:none;display:flex;align-items:center;gap:6px}
+details.think summary{cursor:pointer;padding:3px 0;font-size:12px;color:#8b97ab;font-weight:500;list-style:none;display:inline-flex;align-items:center;gap:6px}
 details.think summary:hover{color:#c7d4ea}
-details.think summary::before{content:"›";font-size:14px;line-height:1;transition:.15s;color:#6f86ad}
-details.think[open] summary::before{transform:rotate(90deg)}
+details.think summary::-webkit-details-marker{display:none}
+details.think summary .brain-ico{display:inline-flex;align-items:center;color:#8b97ab}
+details.think summary .chev{margin-left:2px;font-size:11px;color:#5d6d88;transition:.15s}
+details.think[open] summary .chev{transform:rotate(90deg)}
 .think-body{margin:2px 0 2px 5px;padding:2px 0 2px 12px;border-left:1px solid #1d2a44;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.65;color:#8b9bb4;white-space:pre-wrap;word-break:break-word;max-height:240px;overflow-y:auto}
 .attempt{border:1px solid #1c2638;background:#0d121c;border-radius:12px;margin-bottom:10px;padding:10px 13px}
 .att-head{display:flex;align-items:center;gap:8px;font-size:11.5px;font-weight:600;color:#8496b3;margin-bottom:4px;letter-spacing:.2px}
@@ -964,6 +966,7 @@ function fmtDur(ms){
 
 const PIN_ICON='<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 7 3 3H7l3-3-1-7z"/></svg>';
 const CALC_ICON='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2.5" width="14" height="19" rx="2"/><path d="M8.5 6.5h7"/><path d="M8.5 11h.01"/><path d="M12 11h.01"/><path d="M15.5 11h.01"/><path d="M8.5 14.5h.01"/><path d="M12 14.5h.01"/><path d="M15.5 14.5h.01"/><path d="M8.5 18h3"/></svg>';
+const BRAIN_ICON='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/><path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/><path d="M3.477 10.896a4 4 0 0 1 .585-.396"/><path d="M19.938 10.5a4 4 0 0 1 .585.396"/><path d="M6 18a4 4 0 0 1-1.967-.516"/><path d="M19.967 17.484A4 4 0 0 1 18 18"/></svg>';
 
 function togglePinSession(id,ev){
   if(ev)ev.stopPropagation();
@@ -1058,7 +1061,7 @@ function addAssistantCard(){
     if(!rounds[r]){
       const div=document.createElement("div"); div.className="attempt";
       div.innerHTML=`<div class="att-head"><span class="att-title">Attempt ${r}</span><span class="spacer" style="flex:1"></span><span class="att-badge badge"></span></div>
-        <details class="think" open><summary>Thinking</summary><div class="think-body"></div></details>
+        <details class="think" open><summary><span class="brain-ico">${BRAIN_ICON}</span><span>Thinking</span><span class="chev">›</span></summary><div class="think-body"></div></details>
         <div class="ver-slot"></div>`;
       st.slot.appendChild(div);
       rounds[r]={title:div.querySelector(".att-title"), badge:div.querySelector(".att-badge"),
