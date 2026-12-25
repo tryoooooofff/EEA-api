@@ -765,16 +765,23 @@ select,input{background:#0e1420;color:var(--text);border:1px solid var(--border)
 .status-row{display:flex;align-items:center;gap:8px;font-size:12.5px;color:#a9b9d6;margin-bottom:10px}
 .spin{width:14px;height:14px;border:2px solid #34415e;border-top-color:#7aa2ff;border-radius:50%;animation:sp .8s linear infinite;flex-shrink:0}
 @keyframes sp{to{transform:rotate(360deg)}}
-details.think{border:1px solid var(--border);background:#0e141f;border-radius:10px;margin-bottom:10px;overflow:hidden}
-details.think summary{cursor:pointer;padding:8px 12px;font-size:12.5px;color:#a9b9d6;font-weight:600;list-style:none;display:flex;align-items:center;gap:7px}
-details.think summary::before{content:"▸";transition:.15s;color:#6f86ad}
+details.think{border:0;background:transparent;margin-bottom:6px}
+details.think summary{cursor:pointer;padding:3px 0;font-size:12px;color:#8b97ab;font-weight:500;list-style:none;display:flex;align-items:center;gap:6px}
+details.think summary:hover{color:#c7d4ea}
+details.think summary::before{content:"›";font-size:14px;line-height:1;transition:.15s;color:#6f86ad}
 details.think[open] summary::before{transform:rotate(90deg)}
-.think-body{padding:0 12px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.6;color:#b9c8e2;white-space:pre-wrap;word-break:break-word;max-height:240px;overflow-y:auto}
-.attempt{border:1px solid #2a3857;background:#0f1624;border-radius:11px;margin-bottom:10px;padding:10px 12px}
-.att-head{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700;color:#a9c4ff;margin-bottom:8px}
-.ver-box{border-radius:9px;padding:9px 11px;font-size:12px;line-height:1.55;margin-top:6px;font-family:ui-monospace,Menlo,monospace}
-.ver-box.pass{background:rgba(52,211,153,.09);border:1px solid rgba(52,211,153,.35);color:#a7f3d0}
-.ver-box.fail{background:rgba(251,113,113,.09);border:1px solid rgba(251,113,113,.35);color:#fecaca}
+.think-body{margin:2px 0 2px 5px;padding:2px 0 2px 12px;border-left:1px solid #1d2a44;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.65;color:#8b9bb4;white-space:pre-wrap;word-break:break-word;max-height:240px;overflow-y:auto}
+.attempt{border:1px solid #1c2638;background:#0d121c;border-radius:12px;margin-bottom:10px;padding:10px 13px}
+.att-head{display:flex;align-items:center;gap:8px;font-size:11.5px;font-weight:600;color:#8496b3;margin-bottom:4px;letter-spacing:.2px}
+.att-badge{background:#141c2b;color:#7f90ab;border:1px solid #202c42;font-weight:600}
+details.tool-call{margin:4px 0 2px}
+details.tool-call summary{cursor:pointer;list-style:none;display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#8b97ab;font-weight:500;padding:3px 0}
+details.tool-call summary:hover{color:#c7d4ea}
+details.tool-call summary::-webkit-details-marker{display:none}
+details.tool-call summary .calc-ico{display:inline-flex;align-items:center;color:#8b97ab}
+details.tool-call summary .chev{margin-left:2px;font-size:11px;color:#5d6d88;transition:.15s}
+details.tool-call[open] summary .chev{transform:rotate(90deg)}
+.tool-call-body{margin:2px 0 2px 5px;padding:2px 0 2px 12px;border-left:1px solid #1d2a44;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;line-height:1.65;color:#7f8ea8;white-space:pre-wrap;word-break:break-word}
 .final{padding:12px 14px;border-radius:11px;background:#0f1b2e;border:1px solid #1f3559;font-size:16px;font-weight:600;color:#e8f1ff;word-break:break-word;white-space:pre-wrap}
 .final.failed{background:#23141b;border-color:#5a2434;color:#fecaca}
 .final-label{font-size:11px;color:#7f9bd1;font-weight:700;letter-spacing:.6px;margin-bottom:5px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -956,6 +963,7 @@ function fmtDur(ms){
 }
 
 const PIN_ICON='<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 7 3 3H7l3-3-1-7z"/></svg>';
+const CALC_ICON='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2.5" width="14" height="19" rx="2"/><path d="M8.5 6.5h7"/><path d="M8.5 11h.01"/><path d="M12 11h.01"/><path d="M15.5 11h.01"/><path d="M8.5 14.5h.01"/><path d="M12 14.5h.01"/><path d="M15.5 14.5h.01"/><path d="M8.5 18h3"/></svg>';
 
 function togglePinSession(id,ev){
   if(ev)ev.stopPropagation();
@@ -1050,13 +1058,23 @@ function addAssistantCard(){
     if(!rounds[r]){
       const div=document.createElement("div"); div.className="attempt";
       div.innerHTML=`<div class="att-head"><span class="att-title">Attempt ${r}</span><span class="spacer" style="flex:1"></span><span class="att-badge badge"></span></div>
-        <details class="think" open><summary>Thinking / Output</summary><div class="think-body"></div></details>
+        <details class="think" open><summary>Thinking</summary><div class="think-body"></div></details>
         <div class="ver-slot"></div>`;
       st.slot.appendChild(div);
       rounds[r]={title:div.querySelector(".att-title"), badge:div.querySelector(".att-badge"),
-                 body:div.querySelector(".think-body"), think:div.querySelector(".think"), ver:div.querySelector(".ver-slot"), text:""};
+                 body:div.querySelector(".think-body"), think:div.querySelector(".think"), ver:div.querySelector(".ver-slot"),
+                 text:"", toolRow:null, toolExpr:""};
     }
     return rounds[r];
+  }
+
+  function ensureToolRow(R){
+    if(R.toolRow) return R.toolRow;
+    const d=document.createElement("details"); d.className="tool-call"; d.open=true;
+    d.innerHTML=`<summary><span class="calc-ico">${CALC_ICON}</span><span>calculator call</span><span class="chev">›</span></summary><div class="tool-call-body"></div>`;
+    R.ver.appendChild(d);
+    R.toolRow=d.querySelector(".tool-call-body");
+    return R.toolRow;
   }
 
   function apply(ev,persist){
@@ -1073,15 +1091,28 @@ function addAssistantCard(){
     }else if(ev.type==="verify"){
       const R=ensureRound(ev.round);
       R.think.classList.remove("typing");
-      const pass=ev.verdict==="PASS"||ev.verdict==="CALC";
-      R.badge.textContent=ev.verdict; R.badge.className="badge "+(pass?"ok":"warn");
-      const box=document.createElement("div"); box.className="ver-box "+(pass?"pass":"fail");
-      box.innerHTML=`<b>${esc(ev.verdict)}</b> · issue=${esc(ev.issue)} · expr_value=${esc(ev.expr_value)}<br><span style="opacity:.85">${esc(ev.feedback)}</span>`;
-      R.ver.innerHTML=""; R.ver.appendChild(box);
+      const body=ensureToolRow(R);
+      const m=/(?:^|\n)\s*Expression\s*:\s*(.+)/.exec(R.text||"");
+      const exprTxt=m?m[1].trim():(R.toolExpr||"-");
+      const res=ev.expr_value!=null?ev.expr_value:"error";
+      const statusLine=(ev.verdict||"")+(ev.issue&&ev.issue!=="none"?" · "+ev.issue:"");
+      body.innerHTML=`<div>expression: ${esc(exprTxt)}</div><div>result: ${esc(res)}</div><div>status: ${esc(statusLine)}</div>${ev.feedback?`<div style="opacity:.8;margin-top:2px">${esc(ev.feedback)}</div>`:""}`;
+      R.badge.textContent=ev.verdict||""; R.badge.className="att-badge badge";
     }else if(ev.type==="tool_call"){
-      st.st.textContent="Fetching tool · calculator";
+      const R=ensureRound(ev.round||1);
+      if(ev.expression) R.toolExpr=ev.expression;
+      ensureToolRow(R);
+      st.st.textContent="calculator call";
+    }else if(ev.type==="tool_result"){
+      const R=ensureRound(ev.round||1);
+      const body=ensureToolRow(R);
+      if(!body.textContent.trim()){
+        const res=ev.ok?(ev.result!=null?ev.result:""):(ev.error||"error");
+        body.innerHTML=`<div>expression: ${esc(R.toolExpr||"-")}</div><div>result: ${esc(res)}</div>${ev.feedback?`<div style="opacity:.8;margin-top:2px">${esc(ev.feedback)}</div>`:""}`;
+      }
     }else if(ev.type==="final"){
       lastFinal=ev; stopTimer();
+      for(const k in rounds){ if(!rounds[k].text.trim()) rounds[k].think.style.display="none"; }
       st.spin.style.display="none"; st.st.textContent=ev.self_corrected?"Completed · Self-corrected":"Completed";
       if(ev.usage&&ev.usage.elapsedMs!=null) st.liveTime.textContent="用时 "+fmtDur(ev.usage.elapsedMs);
       renderFinal(ev);
