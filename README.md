@@ -6,7 +6,9 @@ Public deploy repo for **NLA-v2.1-Pro** (95M v2 self-correcting math model, int8
 - `app.py` — Python HTTP server (`ThreadingHTTPServer`): EEA Studio web UI + SSE streaming + `/v1/solve` JSON API, user API keys (`sk-eea-...`, SHA256 hashed in `keys.json`), multi-model hot-switch manager.
 - `requirements.txt` — `onnxruntime`, `sentencepiece`, `numpy` (CPU int8 inference).
 - `spm.model` — SentencePiece tokenizer (32k vocab).
-- Release `v95m-v2` (`model95m.onnx`, 173.4 MB) — **NLA-v2.1-Pro** int8 weights. Downloaded automatically on first start and cached via `model95m_v2.onnx.source`.
+- Release `v95m-v2` (`model95m.onnx`, 173.4 MB) — **NLA-v2.1-Pro** (95M) int8 weights, cached via `model95m_v2.onnx.source`.
+- Release `v30m-flash` (`model30m.onnx`, 70.0 MB) — **NLA-Flash-1.0** (30M distilled student) int8 weights, cached via `model30m.onnx.source`.
+- Switch models at runtime via the UI dropdown or `POST /v1/models/select`; switching unloads the old ONNX session (GC + `malloc_trim`) before loading the new one.
 
 ## Runtime settings (Enzonic)
 - Language/runtime: Python 3.11
