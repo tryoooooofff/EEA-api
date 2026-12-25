@@ -687,6 +687,10 @@ body{margin:0;font-family:Inter,system-ui,-apple-system,"PingFang SC","Microsoft
 aside{width:236px;background:var(--sb);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:18px 14px}
 .brand{font-weight:800;font-size:16px;letter-spacing:.3px;background:linear-gradient(90deg,#9bb8ff,#d5c3ff);-webkit-background-clip:text;color:transparent}
 .sub{font-size:11px;color:var(--muted);margin:4px 0 18px}
+.side-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.side-toggle{background:transparent;border:1px solid transparent;color:#7e8ca6;border-radius:8px;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;cursor:pointer;padding:0;transition:.15s}
+.side-toggle:hover{background:#182236;color:#dbe6fb;border-color:var(--border)}
+body.side-collapsed aside{display:none}
 button{font-family:inherit;cursor:pointer}
 .btn{background:linear-gradient(135deg,#3f6bff,#6c4dff);color:#fff;border:0;border-radius:9px;padding:9px 16px;font-size:13px;font-weight:600}
 .btn:disabled{opacity:.5;cursor:not-allowed}
@@ -787,7 +791,10 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
 .klist{margin-top:10px;font-size:12px;color:#b8c4d8;max-height:160px;overflow:auto}
 </style></head><body>
 <aside>
-  <div class="brand">EAA Studio</div>
+  <div class="side-head">
+    <div class="brand">EAA Studio</div>
+    <button class="side-toggle" id="collapseSide" title="收起侧边栏" aria-label="收起侧边栏"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="M16 10l-2 2 2 2"/></svg></button>
+  </div>
   <div class="sub">Experience-Adaptive Agent · v2</div>
   <button class="btn ghost" id="newChat" style="width:100%">＋ 新建会话</button>
   <button class="btn ghost" id="openModelInfo" style="width:100%;margin-top:8px">模型解释</button>
@@ -803,6 +810,7 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
 </aside>
 <main>
   <header>
+    <button class="side-toggle" id="expandSide" title="展开侧边栏" aria-label="展开侧边栏" style="display:none"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="M13 10l2 2-2 2"/></svg></button>
     <h1>Problem Solver</h1>
     <span class="badge" id="modelBadge">NLA-v2.1-Pro</span>
     <div class="spacer"></div>
@@ -1193,6 +1201,15 @@ $("modelSel").onchange=async()=>{
   }catch(e){alert("模型切换请求异常："+e); await loadModels();}
   finally{$("modelSel").disabled=false;$("topKeyBtn").textContent=$("topKeyBtn").textContent.startsWith("内存")?$("topKeyBtn").textContent:prevText;}
 };
+
+function setSidebarCollapsed(c){
+  document.body.classList.toggle("side-collapsed",!!c);
+  $("expandSide").style.display=c?"inline-flex":"none";
+  try{localStorage.setItem("eea_sidebar_collapsed",c?"1":"0");}catch(e){}
+}
+$("collapseSide").onclick=()=>setSidebarCollapsed(true);
+$("expandSide").onclick=()=>setSidebarCollapsed(false);
+setSidebarCollapsed(localStorage.getItem("eea_sidebar_collapsed")==="1");
 
 refreshKeyShort(); renderSess(); renderChat(); loadModels();
 </script></body></html>"""
