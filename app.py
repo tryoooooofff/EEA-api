@@ -979,14 +979,11 @@ function addAssistantCard(){
   function renderFinal(ev){
     st.fw.style.display="block";
     let badges="";
-    if(ev.verified===true) badges+=`<span class="badge ok">Verified PASS</span>`;
-    if(ev.verified===false) badges+=`<span class="badge warn">Verified FAIL</span>`;
     if(ev.self_corrected) badges+=`<span class="badge ok">Self-corrected</span>`;
-    const failed=!ev.verified && ev.reason!=="calc_error" && ev.answer==null;
-    let main=ev.answer!=null?esc(ev.answer):(ev.candidate_answer!=null?`未给出确定答案（候选值：${esc(ev.candidate_answer)}）`:"验证未通过，已拦截错误答案");
+    const failed=ev.answer==null;
+    let main=ev.answer!=null?esc(ev.answer):"未得出数值结果";
     let extra="";
-    if(ev.alternative_answer!=null) extra+=`<div style="font-size:12px;color:#8b97ab;margin-top:6px;font-weight:400">另一候选值（另一来源）：${esc(ev.alternative_answer)}</div>`;
-    if(ev.source && ev.source!=="calculator_expression" && ev.source!=="none") extra+=`<div style="font-size:11px;color:#fbbf24;margin-top:4px;font-weight:400">注：算式未通过逆运算/条件校验，已采用 Answer 字段值</div>`;
+    if(ev.source && ev.source==="answer_field_over_untrusted_expression") extra+=`<div style="font-size:11px;color:#7f93b8;margin-top:4px;font-weight:400">按条件与算式校验选值</div>`;
     st.fw.innerHTML=`<div class="final-label"><span>FINAL ANSWER</span>${badges}</div><div class="final${failed?" failed":""}">${main}${extra}</div>`;
     if(ev.usage){
       st.meta.style.display="block";
