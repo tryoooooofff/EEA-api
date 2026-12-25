@@ -47,7 +47,7 @@ MODEL_SWITCH_COOLDOWN = float(os.environ.get("MODEL_SWITCH_COOLDOWN", "3"))
 # Built-in model registry. Add future distilled models here or via models.json / MODEL_CATALOG_JSON.
 DEFAULT_MODEL_CATALOG = {
     "95m-v2": {
-        "label": "NLA-v2.1-Pro (95M · int8)",
+        "label": "NLA-v2.1-Pro (95M)",
         "url": MODEL_URL,
         "file": "model95m_v2.onnx",
         "profile": "v2",
@@ -55,7 +55,7 @@ DEFAULT_MODEL_CATALOG = {
         "ctx_len": CTX_LEN,
     },
     "30m-flash": {
-        "label": "NLA-Flash-1.0 (30M · int8)",
+        "label": "NLA-Flash-1.0 (30M)",
         "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v30m-flash/model30m.onnx",
         "file": "model30m.onnx",
         "profile": "v2",
@@ -677,7 +677,12 @@ HTML_PAGE = r"""<!doctype html>
 <title>EAA Studio · v2 Self-Correcting</title>
 <style>
 :root{color-scheme:dark;--bg:#0a0d14;--sb:#0e131d;--panel:#121826;--border:#222b3d;--text:#e8edf7;--muted:#8b97ab;--acc:#4f7cff;--ok:#34d399;--err:#f87171;--warn:#fbbf24}
-*{box-sizing:border-box}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:#283652 transparent}
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:#222f47;border-radius:999px;border:2px solid transparent;background-clip:padding-box}
+::-webkit-scrollbar-thumb:hover{background:#3a527e;background-clip:padding-box}
+::-webkit-scrollbar-corner{background:transparent}
 body{margin:0;font-family:Inter,system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);display:flex;height:100vh;overflow:hidden}
 aside{width:236px;background:var(--sb);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:18px 14px}
 .brand{font-weight:800;font-size:16px;letter-spacing:.3px;background:linear-gradient(90deg,#9bb8ff,#d5c3ff);-webkit-background-clip:text;color:transparent}
@@ -741,10 +746,17 @@ details.think[open] summary::before{transform:rotate(90deg)}
 .typing::after{content:"▍";color:#6ea0ff;animation:blink 1s steps(1) infinite}
 @keyframes blink{50%{opacity:0}}
 footer{padding:12px 24px 16px;background:linear-gradient(180deg,transparent,#0a0d14 30%)}
-.composer{max-width:860px;margin:0 auto;background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:12px;box-shadow:0 8px 30px rgba(0,0,0,.25)}
+.composer{max-width:860px;margin:0 auto;background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:12px 12px 10px;box-shadow:0 8px 30px rgba(0,0,0,.25);transition:border-color .15s,box-shadow .15s}
+.composer:focus-within{border-color:#33456b;box-shadow:0 8px 34px rgba(79,124,255,.14)}
 textarea{width:100%;background:transparent;border:0;color:var(--text);font-family:inherit;font-size:14px;resize:none;min-height:44px;max-height:160px;outline:none;line-height:1.5}
 .c-row{display:flex;align-items:center;gap:8px;margin-top:8px}
-.hint{font-size:11px;color:var(--muted)}
+#modelSel{padding:7px 28px 7px 11px;font-size:12px;border-radius:10px;border:1px solid var(--border);background:#0e1420;color:#c7d4ea;max-width:190px;appearance:none;-webkit-appearance:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' fill='none' stroke='%238b97ab' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");background-repeat:no-repeat;background-position:right 10px center;cursor:pointer}
+#modelSel:hover{border-color:#3b568c}
+#modelSel:disabled{opacity:.55;cursor:wait}
+.send-arrow{width:36px;height:36px;border-radius:50%;border:0;display:inline-flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#3f6bff,#6c4dff);color:#fff;flex-shrink:0;transition:transform .12s,box-shadow .15s,opacity .15s;box-shadow:0 4px 14px rgba(79,124,255,.32)}
+.send-arrow:hover{transform:translateY(-1px);box-shadow:0 6px 18px rgba(79,124,255,.45)}
+.send-arrow:active{transform:translateY(0) scale(.96)}
+.send-arrow:disabled{opacity:.45;cursor:not-allowed}
 .modal-mask{position:fixed;inset:0;background:rgba(4,7,12,.7);display:none;align-items:center;justify-content:center;z-index:50;padding:20px}
 .modal-mask.show{display:flex}
 .modal{width:min(440px,100%);background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:22px}
@@ -770,17 +782,8 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
 <main>
   <header>
     <h1>Problem Solver</h1>
-    <span class="badge" id="modelBadge">NLA-v2.1-Pro · int8</span>
+    <span class="badge" id="modelBadge">NLA-v2.1-Pro</span>
     <div class="spacer"></div>
-    <select id="modelSel" title="切换推理模型（切换时先释放旧模型内存）">
-      <option value="95m-v2">NLA-v2.1-Pro (95M)</option>
-      <option value="30m-flash">NLA-Flash-1.0 (30M)</option>
-    </select>
-    <select id="mode" title="推理模式">
-      <option value="v2">v2 · 计算器求值（无算式自动纠错）</option>
-      <option value="single">单轮 · 仅首轮计算器求值</option>
-      <option value="raw">Raw · 自由生成</option>
-    </select>
     <button class="btn ghost sm" id="topKeyBtn">API Key</button>
   </header>
   <div id="chat"><div class="wrap" id="messages"></div></div>
@@ -788,10 +791,13 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
     <div class="composer">
       <textarea id="input" placeholder="输入数学问题（建议带数字条件的中文或英文应用题，或直接输入算式）…"></textarea>
       <div class="c-row">
-        <span class="hint">自动在 计算器算式值 与 Answer 值 之间按校验证据选优；两者不一致时下方同时展示另一候选值</span>
         <div class="spacer"></div>
         <button class="btn ghost sm" id="stopBtn" style="display:none">停止</button>
-        <button class="btn" id="sendBtn">发送</button>
+        <select id="modelSel" title="切换推理模型（切换时先释放旧模型内存）">
+          <option value="95m-v2">NLA-v2.1-Pro (95M)</option>
+          <option value="30m-flash">NLA-Flash-1.0 (30M)</option>
+        </select>
+        <button class="send-arrow" id="sendBtn" title="发送" aria-label="发送"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg></button>
       </div>
     </div>
   </footer>
@@ -881,7 +887,7 @@ function renderSess(){
 
 function renderHero(){
   $("messages").innerHTML=`<div class="hero"><h2>EAA Studio · Self-Correcting Solver</h2>
-  <p>条件抽取（C1..Cn）→ 符号校验与逆运算 → 首轮失败自动触发第二轮自纠</p>
+  <p>条件抽取（C1..Cn）→ 计算器校验选优 → 自动输出最终答案</p>
   <div class="ex-grid">
     <button class="ex" data-q="1+2=?"><b>纯算式快速通道</b>1+2=?</button>
     <button class="ex" data-q="Depot 42 had 86 items. It received 17 and later shipped 23. How many remain?"><b>多步条件（英文）</b>Depot 42 had 86 items. It received 17 and later shipped 23. How many remain?</button>
@@ -1029,7 +1035,7 @@ async function send(){
   $("sendBtn").style.display="none"; $("stopBtn").style.display="inline-block";
   ctrl=new AbortController();
   try{
-    const r=await fetch("/v1/stream",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+key},body:JSON.stringify({question:q,mode:$("mode").value,model_id:$("modelSel").value}),signal:ctrl.signal});
+    const r=await fetch("/v1/stream",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+key},body:JSON.stringify({question:q,mode:"v2",model_id:$("modelSel").value}),signal:ctrl.signal});
     if(!r.ok){
       let d={}; try{d=await r.json();}catch(e){}
       card.onEvent({type:"error",message:d.error||("HTTP "+r.status+(r.status===401?"（API Key 无效）":""))},msg);
@@ -1051,7 +1057,7 @@ async function send(){
     else{card.apply({type:"error",message:"Stopped by user"},false);}
   }finally{
     card.stopLive&&card.stopLive();
-    $("sendBtn").style.display="inline-block"; $("stopBtn").style.display="none"; ctrl=null;
+    $("sendBtn").style.display="inline-flex"; $("stopBtn").style.display="none"; ctrl=null;
   }
 }
 
@@ -1107,7 +1113,7 @@ async function loadModels(){
     }
     sel.value=d.active;
     const cur=d.models.find(m=>m.id===d.active);
-    if(cur) $("modelBadge").textContent=cur.label.split(" (")[0]+" · int8";
+    if(cur) $("modelBadge").textContent=cur.label.split(" (")[0];
   }catch(e){}
 }
 $("modelSel").onchange=async()=>{
