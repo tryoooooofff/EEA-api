@@ -760,6 +760,27 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
 .modal-mask{position:fixed;inset:0;background:rgba(4,7,12,.7);display:none;align-items:center;justify-content:center;z-index:50;padding:20px}
 .modal-mask.show{display:flex}
 .modal{width:min(440px,100%);background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:22px}
+.modal.wide{width:min(640px,100%);max-height:88vh;overflow-y:auto}
+.mi-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.mi-head h3{margin:0}
+.mi-grid{display:flex;flex-direction:column;gap:12px}
+.mcard{background:#0f1624;border:1px solid var(--border);border-radius:13px;padding:14px 16px}
+.mcard-top{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.mcard-name{font-size:15px;font-weight:800;color:#e8f1ff;letter-spacing:.2px}
+.mcard-tag{font-size:10.5px;padding:2px 8px;border-radius:999px;font-weight:600}
+.mcard-tag.default{background:rgba(79,124,255,.16);color:#9bb8ff;border:1px solid rgba(79,124,255,.35)}
+.mcard-tag.fast{background:rgba(52,211,153,.12);color:#34d399;border:1px solid rgba(52,211,153,.35)}
+.mcard-params{font-size:12px;color:#a9b9d6;margin-bottom:12px;line-height:1.6}
+.mcard-params span{font-family:ui-monospace,Menlo,monospace;color:#c7d4ea}
+.mcard-sec{font-size:10.5px;color:var(--muted);letter-spacing:.5px;margin-bottom:7px}
+.mcard-metrics{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+.mrow{display:flex;align-items:center;gap:9px;font-size:12px;color:#b7c3d8}
+.mrow>span{width:108px;flex-shrink:0;color:#8b97ab}
+.mrow>b{width:46px;text-align:right;color:#dbe6fb;font-weight:600;font-variant-numeric:tabular-nums}
+.mbar{flex:1;height:6px;border-radius:999px;background:#182236;overflow:hidden}
+.mbar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#3f6bff,#7c5cff)}
+.mcard-pos{font-size:12px;line-height:1.6;color:#a9b9d6;border-top:1px solid #1d2a44;padding-top:9px}
+.mcard-pos b{color:#9bb8ff;margin-right:4px}
 .modal h3{margin:0 0 8px;font-size:16px}
 .modal p{font-size:12.5px;color:var(--muted);margin:0 0 14px;line-height:1.6}
 .modal input{width:100%;margin-bottom:10px}
@@ -769,6 +790,7 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
   <div class="brand">EAA Studio</div>
   <div class="sub">Experience-Adaptive Agent · v2</div>
   <button class="btn ghost" id="newChat" style="width:100%">＋ 新建会话</button>
+  <button class="btn ghost" id="openModelInfo" style="width:100%;margin-top:8px">模型解释</button>
   <div style="margin-top:14px;font-size:11px;color:var(--muted);padding:0 4px">会话记录</div>
   <div id="sessList"></div>
   <div class="side-foot">
@@ -816,6 +838,43 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
     <div id="keyNote" style="font-size:12px;color:#fbbf24;margin-top:10px;line-height:1.5"></div>
     <div class="klist" id="adminKeys"></div>
     <div style="margin-top:10px"><button class="btn ghost sm" id="adminListBtn">管理员查看 Key 列表（用当前管理 Key）</button></div>
+  </div>
+</div>
+
+<div class="modal-mask" id="modelInfoModal">
+  <div class="modal wide">
+    <div class="mi-head">
+      <h3>模型解释</h3>
+      <button class="btn ghost sm" id="closeModelInfo">关闭</button>
+    </div>
+    <div class="mi-grid">
+      <div class="mcard">
+        <div class="mcard-top"><span class="mcard-name">NLA-v2.1-Pro</span><span class="mcard-tag default">默认 · 深度自纠</span></div>
+        <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 权重 173 MB · 运行内存 ~410 MB</div>
+        <div class="mcard-sec">Benchmark · 留出测试集 24 题（未见模板）</div>
+        <div class="mcard-metrics">
+          <div class="mrow"><span>条件抽取 F1</span><div class="mbar"><i style="width:87.4%"></i></div><b>0.874</b></div>
+          <div class="mrow"><span>条件计数准确率</span><div class="mbar"><i style="width:68.8%"></i></div><b>68.8%</b></div>
+          <div class="mrow"><span>表达式准确率</span><div class="mbar"><i style="width:62.5%"></i></div><b>62.5%</b></div>
+          <div class="mrow"><span>二轮纠错成功</span><div class="mbar"><i style="width:75%"></i></div><b>6/8</b></div>
+          <div class="mrow"><span>确认准确率</span><div class="mbar"><i style="width:87.5%"></i></div><b>87.5%</b></div>
+        </div>
+        <div class="mcard-pos"><b>模型定位</b>复杂应用题与多步条件推理首选；内置计算器校验与二轮自我纠错，准确率优先，内存占用较高。</div>
+      </div>
+      <div class="mcard">
+        <div class="mcard-top"><span class="mcard-name">NLA-Flash-1.0</span><span class="mcard-tag fast">快速回答</span></div>
+        <div class="mcard-params">模型参数：30M（<span>30,286,464</span>）· 权重 70 MB · 运行内存 ~140 MB</div>
+        <div class="mcard-sec">Benchmark · 留出测试集 24 题（可变条件数 + 单位锚点新题型）</div>
+        <div class="mcard-metrics">
+          <div class="mrow"><span>条件抽取 F1</span><div class="mbar"><i style="width:93.3%"></i></div><b>0.933</b></div>
+          <div class="mrow"><span>条件计数准确率</span><div class="mbar"><i style="width:87.5%"></i></div><b>87.5%</b></div>
+          <div class="mrow"><span>表达式准确率</span><div class="mbar"><i style="width:62.5%"></i></div><b>62.5%</b></div>
+          <div class="mrow"><span>二轮纠错成功</span><div class="mbar"><i style="width:75%"></i></div><b>6/8</b></div>
+          <div class="mrow"><span>确认准确率</span><div class="mbar"><i style="width:100%"></i></div><b>100%</b></div>
+        </div>
+        <div class="mcard-pos"><b>模型定位</b>快速回答、轻量省内存（体积约为 95M 的三分之一）；适合日常算术、条件提取与单位换算题，资源敏感场景优先。</div>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -1062,6 +1121,9 @@ async function send(){
 }
 
 function openKey(){$("keyInput").value=getKey();$("keyModal").classList.add("show");}
+$("openModelInfo").onclick=()=>$("modelInfoModal").classList.add("show");
+$("closeModelInfo").onclick=()=>$("modelInfoModal").classList.remove("show");
+$("modelInfoModal").onclick=e=>{if(e.target===$("modelInfoModal"))$("modelInfoModal").classList.remove("show");};
 $("openKeyModal").onclick=openKey; $("topKeyBtn").onclick=openKey;
 $("closeKeyModal").onclick=()=>$("keyModal").classList.remove("show");
 $("saveKeyBtn").onclick=()=>{setKey($("keyInput").value.trim());$("keyModal").classList.remove("show");};
