@@ -928,6 +928,19 @@ function getKey(){return localStorage.getItem("eea_key")||"";}
 function setKey(k){localStorage.setItem("eea_key",k); refreshKeyShort();}
 function refreshKeyShort(){const k=getKey(); $("keyShort").textContent=k?(k.length>14?k.slice(0,7)+"…"+k.slice(-4):k):"未设置";}
 function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
+function displayText(t){
+  const lines=String(t==null?"":t).split("\n"), out=[];
+  for(let i=0;i<lines.length;i++){
+    const l=lines[i];
+    if(/^\s*Answer\s*:/.test(l)) continue;
+    if(i===lines.length-1){
+      const trimmed=l.replace(/^\s+/,"");
+      if(trimmed.length>0 && "Answer:".startsWith(trimmed)) continue;
+    }
+    out.push(l);
+  }
+  return out.join("\n");
+}
 
 const activeTimers=new Set();
 function clearAllTimers(){for(const id of activeTimers)clearInterval(id); activeTimers.clear();}
@@ -1056,7 +1069,7 @@ function addAssistantCard(){
       ensureRound(ev.round).think.classList.add("typing");
     }else if(ev.type==="delta"){
       const R=ensureRound(ev.round);
-      R.text+=ev.text||""; R.body.textContent=R.text; R.body.scrollTop=R.body.scrollHeight;
+      R.text+=ev.text||""; R.body.textContent=displayText(R.text); R.body.scrollTop=R.body.scrollHeight;
     }else if(ev.type==="verify"){
       const R=ensureRound(ev.round);
       R.think.classList.remove("typing");
