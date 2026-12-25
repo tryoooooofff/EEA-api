@@ -35,8 +35,8 @@ MODEL_PATH = os.path.join(MODEL_DIR, os.environ.get("MODEL_FILE", "model95m_v2.o
 MODEL_URL = os.environ.get("MODEL_URL", "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-v2/model95m.onnx")
 KEYS_PATH = os.environ.get("KEYS_PATH", os.path.join(HERE, "keys.json"))
 MAX_KEYS = int(os.environ.get("MAX_USER_KEYS", "100"))
-MAX_NEW_TOKENS = int(os.environ.get("MAX_NEW_TOKENS", "128"))
-CTX_LEN = int(os.environ.get("CTX_LEN", "448"))
+MAX_NEW_TOKENS = int(os.environ.get("MAX_NEW_TOKENS", "224"))
+CTX_LEN = int(os.environ.get("CTX_LEN", "640"))
 BOS_ID = int(os.environ.get("BOS_ID", "3"))
 EOS_ID = int(os.environ.get("EOS_ID", "4"))
 MODEL_CATALOG_PATH = os.environ.get("MODEL_CATALOG_PATH", os.path.join(HERE, "models.json"))
@@ -51,15 +51,15 @@ DEFAULT_MODEL_CATALOG = {
         "url": MODEL_URL,
         "file": "model95m_v2.onnx",
         "profile": "v2",
-        "max_new_tokens": MAX_NEW_TOKENS,
-        "ctx_len": CTX_LEN,
+        "max_new_tokens": int(os.environ.get("PRO_MAX_NEW_TOKENS", str(MAX_NEW_TOKENS))),
+        "ctx_len": int(os.environ.get("PRO_CTX_LEN", str(CTX_LEN))),
     },
     "30m-flash": {
         "label": "NLA-Flash-1.0 (30M)",
         "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v30m-flash/model30m.onnx",
         "file": "model30m.onnx",
         "profile": "v2",
-        "max_new_tokens": 128,
+        "max_new_tokens": 160,
         "ctx_len": 512,
     },
 }
@@ -128,21 +128,42 @@ def valid_key(key: str) -> bool:
     return True
 
 
-# ---------------- shared verifier (kept in sync with m15_16_2_41/verify.py) ----------------
-Bin = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+"""Shared exact calculator + structured-attempt verifier (train / eval / deploy identical)."""
+import ast
+import operator
+import re
+from fractions import Fraction
+
+Bin = {
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+    ast.Div: operator.truediv, ast.Pow: operator.pow,
+}
+# Universal unit-conversion constants allowed in expressions (not problem conditions).
 EXPR_CONSTANTS = {10.0, 60.0, 100.0, 1000.0}
+
+IDENT_MARKERS = (
+    "编号", "号", "批次", "订单", "单号", "发货单", "code", "ref", "id",
+    "order", "batch", "lot", "invoice", "log",
+)
 
 
 def safe_calc(expr):
-    tree = ast.parse(expr.strip(), mode="eval").body
+    """Exact rational AST calculator. Returns a fractions.Fraction."""
+    tree = ast.parse(str(expr).strip(), mode="eval").body
 
     def ev(n):
         if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool):
-            return n.value
+            return Fraction(str(n.value))
         if isinstance(n, ast.BinOp) and type(n.op) in Bin:
             l, r = ev(n.left), ev(n.right)
-            if isinstance(n.op, ast.Div) and r == 0:
-                raise ValueError("division by zero")
+            if isinstance(n.op, ast.Div):
+                if r == 0:
+                    raise ValueError("division by zero")
+                return l / r
+            if isinstance(n.op, ast.Pow):
+                if r.denominator != 1 or abs(r) > 10:
+                    raise ValueError("power out of range")
+                return l ** int(r)
             return Bin[type(n.op)](l, r)
         if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.UAdd, ast.USub)):
             v = ev(n.operand)
@@ -154,19 +175,67 @@ def safe_calc(expr):
 
 def num_str(v):
     f = float(v)
-    return str(int(round(f))) if f.is_integer() else str(round(f, 4))
+    if abs(f - round(f)) < 1e-9:
+        return str(int(round(f)))
+    s = f"{f:.6f}".rstrip("0").rstrip(".")
+    return s if s not in ("", "-0") else "0"
 
 
-IDENT_MARKERS = ("编号", "号", "批次", "订单", "单号", "发货单", "code", "ref", "id", "order", "batch", "lot", "invoice", "log")
+def parse_float(s):
+    m = re.search(r"-?\d+(?:\.\d+)?", str(s or ""))
+    return float(m.group(0)) if m else None
+
+
+def strip_subq_markers(text):
+    text = re.sub(r"（\s*[1-9]\s*）", " ", text)
+    text = re.sub(r"(?<![\d*])\(\s*[1-9]\s*\)", " ", text)
+    return text
+
+
+def split_subquestions(question):
+    """Return (stem, [part1, part2, ...]) for (1)/(2) or （1）（2） multi-part problems."""
+    q = question.strip()
+    matches = [m for m in re.finditer(r"[（(]\s*([1-9])\s*[）)]", q)
+               if not (m.group(0).startswith("(") and q[max(0, m.start() - 1):m.start()].isdigit())]
+    seq = []
+    for m in matches:
+        n = int(m.group(1))
+        if not seq and n == 1:
+            seq.append(m)
+        elif seq and n == int(seq[-1].group(1)) + 1 and len(seq) < 6:
+            seq.append(m)
+    if len(seq) < 2:
+        return q, []
+    stem = q[:seq[0].start()].strip()
+    stem = re.sub(r"(?:问|问题|请回答)\s*[:：]\s*$", "", stem).strip()
+    parts = []
+    for i, m in enumerate(seq):
+        end = seq[i + 1].start() if i + 1 < len(seq) else len(q)
+        p = q[m.end():end].strip().lstrip("：:").strip()
+        if p:
+            parts.append(p)
+    return (stem, parts) if len(parts) >= 2 else (q, [])
+
+
+def percent_numbers(text):
+    return [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*[%％]", text)]
+
+
+def _near(v, vals, tol=1e-6):
+    return any(abs(float(v) - float(x)) <= tol for x in vals)
 
 
 def condition_numbers(text):
+    """Quantity numbers in a problem (excluding identifiers and sub-question labels)."""
+    t = strip_subq_markers(text)
     out = []
-    for m in re.finditer(r"\d+(?:\.\d+)?", text):
-        before = text[:m.start()].rstrip()
+    for m in re.finditer(r"\d+(?:\.\d+)?", t):
+        before = t[:m.start()].rstrip()
         if before.endswith("#"):
             continue
-        ctx = text[max(0, m.start() - 10):m.start()].lower()
+        if before and before[-1].isascii() and before[-1].isalpha():
+            continue  # e.g. C1 in "C1..Cn", part1 labels
+        ctx = t[max(0, m.start() - 10):m.start()].lower()
         if any(mk in ctx for mk in IDENT_MARKERS):
             continue
         out.append(float(m.group(0)))
@@ -179,7 +248,7 @@ def numbers_in(text):
 
 def parse_attempt(text):
     fields, conds, n_lines = {}, [], 0
-    for raw in text.strip().splitlines():
+    for raw in str(text or "").strip().splitlines():
         line = raw.strip()
         if not line:
             continue
@@ -201,32 +270,38 @@ def parse_attempt(text):
     return fields, conds, n_lines
 
 
-def verify_attempt(text, question):
+def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
     fields, conds, n_lines = parse_attempt(text)
     non_dist = [c for c in conds if not c[2]]
     all_vals = {c[1] for c in conds}
     non_dist_vals = {c[1] for c in non_dist}
+    extra = [float(x) for x in (extra_allowed or [])]
+    q_allowed_extra = non_dist_vals | set(extra)
     issues = []
 
     expr = fields.get("Expression", "")
+    expr_val_frac = None
     expr_value = None
     if expr:
         try:
-            expr_value = safe_calc(expr)
+            expr_val_frac = safe_calc(expr)
+            expr_value = float(expr_val_frac)
         except Exception:
             issues.append("calc_error")
     else:
         issues.append("no_expression")
 
+    # Symbolic Verify: inverse | <answer>... | rhs  (exact rational substitution)
     verify_ok = None
     ver = fields.get("Verify", "")
-    if ver and expr_value is not None:
+    if ver and expr_val_frac is not None:
         parts = [p.strip() for p in ver.split("|")]
         if len(parts) == 3 and parts[0].lower() in ("inverse", "substitute"):
-            lhs = parts[1].replace("<answer>", f"({num_str(expr_value)})")
-            rhs = parts[2].replace("<answer>", f"({num_str(expr_value)})")
+            sub = f"({expr_val_frac.numerator}/{expr_val_frac.denominator})"
+            lhs = parts[1].replace("<answer>", sub)
+            rhs = parts[2].replace("<answer>", sub)
             try:
-                verify_ok = abs(float(safe_calc(lhs)) - float(safe_calc(rhs))) < 1e-6
+                verify_ok = safe_calc(lhs) == safe_calc(rhs)
             except Exception:
                 verify_ok = False
             if not verify_ok:
@@ -237,21 +312,22 @@ def verify_attempt(text, question):
     elif expr_value is not None and not ver:
         issues.append("no_verify")
 
+    # Answer consistency with calculator value (allow trailing units / 6-decimal rounding)
     ans_field = fields.get("Answer")
     if ans_field is not None and expr_value is not None:
-        try:
-            if abs(float(ans_field) - float(expr_value)) > 1e-6:
-                issues.append("answer_mismatch")
-        except Exception:
+        av = parse_float(ans_field)
+        if av is None or abs(av - expr_value) > max(1e-5, abs(expr_value) * 1e-5):
             issues.append("answer_mismatch")
 
+    # Type
     type_ok = True
     t = fields.get("Type", "integer")
     if expr_value is not None and t.lower().startswith("integer"):
-        if abs(float(expr_value) - round(float(expr_value))) > 1e-6:
+        if abs(expr_value - round(expr_value)) > 1e-6:
             type_ok = False
             issues.append("not_integer")
 
+    # Count vs Ci lines
     count_val = fields.get("Count")
     count_ok = True
     if count_val is not None and re.fullmatch(r"\d+", count_val.strip()):
@@ -262,22 +338,49 @@ def verify_attempt(text, question):
         count_ok = False
         issues.append("count_missing")
 
-    expr_nums = numbers_in(expr) if expr else []
-    expr_not_from_ci = sorted({num_str(n) for n in expr_nums if n not in non_dist_vals and n not in EXPR_CONSTANTS})
-    if expr_not_from_ci and non_dist:
+    # Expression numbers must come from Ci (allow percent p -> p/100, unit-rate 1/..., constants)
+    pcts = percent_numbers(question)
+    pct_equiv = set()
+    for p in pcts:
+        if _near(p, non_dist_vals):
+            pct_equiv.add(p / 100.0)
+        if _near(p / 100.0, non_dist_vals):
+            pct_equiv.add(p)
+    if "半" in question:
+        pct_equiv.add(0.5)
+    expr_clean = re.sub(r"(?<![\d.])1(?:\.0+)?\s*/", " RATE ", expr) if expr else ""
+    expr_nums = numbers_in(expr_clean) if expr_clean else []
+    allowed_expr_vals = set(non_dist_vals) | EXPR_CONSTANTS | pct_equiv
+    expr_not_from_ci = sorted({num_str(n) for n in expr_nums if not _near(n, allowed_expr_vals, 1e-5)},
+                              key=lambda s: float(s))
+    if expr_not_from_ci and (non_dist or expr_nums):
         issues.append("expr_not_from_conditions")
 
-    q_nums = numbers_in(question)
-    q_set = {round(x, 4) for x in q_nums}
-    outside = [num_str(v) for v in non_dist_vals if round(v, 4) not in q_set]
+    # Ci values must come from question numbers (or percent fraction / 半=0.5 / prior-part results)
+    q_nums = numbers_in(strip_subq_markers(question))
+    q_ok_vals = list(q_nums) + [p / 100.0 for p in pcts] + extra
+    if "半" in question:
+        q_ok_vals.append(0.5)
+    outside = [num_str(v) for v in non_dist_vals if not _near(v, q_ok_vals, 1e-6)]
     if outside:
         issues.append("cond_not_in_problem")
 
-    missing = sorted({num_str(x) for x in condition_numbers(question) if round(x, 4) not in all_vals}, key=lambda s: float(s))
-    if missing:
+    # Missing problem numbers (C0 ignored distractors count as acknowledged)
+    known_vals = all_vals | set(extra)
+    missing_vals = []
+    for x in condition_numbers(question):
+        is_pct = _near(x, pcts, 1e-6) and abs(x) < 1e9
+        if is_pct:
+            if not (_near(x, known_vals, 1e-6) or _near(x / 100.0, known_vals, 1e-6)):
+                missing_vals.append(x)
+        else:
+            if not _near(x, known_vals, 1e-6):
+                missing_vals.append(x)
+    missing = sorted({num_str(x) for x in missing_vals}, key=lambda s: float(s))
+    if missing and strict_missing:
         issues.append("missing_condition")
 
-    # Duplicate condition value: same number extracted into more Ci lines than it appears in the problem
+    # Duplicate condition value: extracted into more Ci lines than it appears in question
     non_dist_list = [c[1] for c in non_dist]
     dup_vals = []
     for v in sorted(non_dist_vals):
@@ -288,34 +391,30 @@ def verify_attempt(text, question):
     if dup_vals:
         issues.append("duplicate_condition_value")
 
-    # Expression repeats a condition operand more times than available Ci conditions
+    # Repeated operand in Expression: soft hint only (compound formulas can legitimately reuse numbers)
     repeat_vals = []
-    if expr:
+    if expr_clean:
         for v in sorted(non_dist_vals):
-            if round(v, 4) in {round(c, 4) for c in EXPR_CONSTANTS}:
+            if _near(v, list(EXPR_CONSTANTS)):
                 continue
             c_cnt = sum(1 for x in non_dist_list if abs(x - v) < 1e-6)
             e_cnt = sum(1 for x in expr_nums if abs(x - v) < 1e-6)
             if c_cnt > 0 and e_cnt > c_cnt:
                 repeat_vals.append(num_str(v))
-    if repeat_vals:
-        issues.append("expr_repeats_condition")
 
     verdict = "PASS" if not issues else "FAIL"
     if "calc_error" in issues or "no_expression" in issues:
         issue = "calc_error"
-    elif missing:
-        issue = "missing_condition"
-    elif dup_vals:
-        issue = "duplicate_condition_value"
-    elif repeat_vals:
-        issue = "expr_repeats_condition"
-    elif "expr_not_from_conditions" in issues:
-        issue = "expr_mismatch"
-    elif not count_ok:
-        issue = "count_mismatch"
     elif "cond_not_in_problem" in issues:
         issue = "cond_not_in_problem"
+    elif dup_vals:
+        issue = "duplicate_condition_value"
+    elif "expr_not_from_conditions" in issues:
+        issue = "expr_not_from_conditions"
+    elif not count_ok:
+        issue = "count_mismatch"
+    elif missing and strict_missing:
+        issue = "missing_condition"
     elif "answer_mismatch" in issues:
         issue = "answer_mismatch"
     elif "verify_fail" in issues or "no_verify" in issues:
@@ -330,26 +429,35 @@ def verify_attempt(text, question):
         f"verify={'pass' if verify_ok else ('fail' if verify_ok is False else 'none')}; "
         f"type={'ok' if type_ok else 'fail'}; "
         f"missing_numbers=[{', '.join(missing)}]; "
+        f"outside_conditions=[{', '.join(outside)}]; "
+        f"not_in_conditions=[{', '.join(expr_not_from_ci)}]; "
         f"duplicate_conditions=[{', '.join(dup_vals)}]; "
         f"repeated_operands=[{', '.join(repeat_vals)}]; "
-        f"verdict={verdict}; issue={issue}"
+        f"issues=[{', '.join(issues)}]; verdict={verdict}; issue={issue}"
     )
     return {
         "verdict": verdict, "feedback": feedback, "expr_value": expr_value,
         "issues": issues, "issue": issue, "fields": fields, "conds": conds,
         "missing": missing, "dup_vals": dup_vals, "repeat_vals": repeat_vals,
         "type_ok": type_ok, "verify_ok": verify_ok, "count_ok": count_ok,
+        "strict_missing": strict_missing,
     }
 
 
-def round1_prompt(question):
-    return (f"User: {question} Read the problem. List every numeric condition as C1..Cn, then Goal, Plan, "
+def round1_prompt(question, extra_context=None):
+    ctx = f" {extra_context}" if extra_context else ""
+    return (f"User: {question}{ctx} Read the problem. List every numeric condition as C1..Cn, then Goal, Plan, "
             "Expression and Verify.\nAssistant:")
 
 
-def round2_prompt(question, attempt_text, feedback):
-    return (f"User: {question}\nAssistant-attempt: {attempt_text}\n{feedback}\n"
+def round2_prompt(question, attempt_text, feedback, extra_context=None):
+    ctx = f" {extra_context}" if extra_context else ""
+    return (f"User: {question}{ctx}\nAssistant-attempt: {attempt_text}\n{feedback}\n"
             "User: Fix the attempt using the tool feedback. Rewrite all conditions and the expression.\nAssistant:")
+
+
+def confirm_target():
+    return "Confirm: answer unchanged"
 
 
 # ---------------- model inference + v2 orchestration ----------------
@@ -567,8 +675,8 @@ def pick_from_verify(v: dict):
     except Exception:
         ans_v = None
     iss = set(v.get("issues", []))
-    expr_untrusted = bool({"verify_fail", "no_verify", "calc_error", "expr_not_from_conditions",
-                           "cond_not_in_problem", "duplicate_condition_value", "expr_repeats_condition"} & iss)
+    expr_untrusted = bool({"verify_fail", "no_verify", "calc_error", "no_expression", "expr_not_from_conditions",
+                           "cond_not_in_problem", "duplicate_condition_value"} & iss)
     if expr_v is not None and (not expr_untrusted or ans_v is None):
         alt = ans_v if (ans_v is not None and abs(ans_v - expr_v) > 1e-6) else None
         return expr_v, alt, "calculator_expression"
@@ -613,7 +721,7 @@ def run_inference(question: str, mode: str = "v2", emit=None):
         except Exception as e:
             res, ok, err = None, False, str(e)[:120]
         say({"type": "tool_result", "round": 1, "ok": ok, "result": res, "error": err, "feedback": "calculator direct"})
-        say({"type": "final", "answer": str(res) if ok else None, "verified": ok, "self_corrected": False,
+        say({"type": "final", "answer": num_str(res) if ok else None, "verified": ok, "self_corrected": False,
              "rounds": 1, "reason": None if ok else "calc_error", "candidate_answer": None,
              "trace": {"expression": q_clean, "tool_result": res}, "usage": usage_dict()})
         return
@@ -648,60 +756,125 @@ def run_inference(question: str, mode: str = "v2", emit=None):
              "self_corrected": False, "rounds": 1, "trace": {"raw": p, "expression": expr}, "usage": usage_dict()})
         return
 
-    # Round 1: evidence-based selection between calculator(Expression) and model's Answer line.
-    r1_label = "Attempt 1 · 条件抽取与校验选优" if mode == "v2" else "单轮抽取与校验选优"
-    say({"type": "round_start", "round": 1, "label": r1_label})
-    say({"type": "stage", "round": 1, "stage": "thinking", "label": "Round 1 · 模型正在列出 C1..Cn 与表达式…"})
-    a1, p1, g1 = gen(round1_prompt(question), lambda s: say({"type": "delta", "round": 1, "text": s}))
-    tot_prompt_tok += len(p1); tot_gen_tok += g1
-    say({"type": "stage", "round": 1, "stage": "verifying", "label": "Tool verify · 正在校验 Expression 与逆运算…"})
-    v1 = verify_attempt(a1, question)
-    ans_val1, alt1, src1 = pick_from_verify(v1)
-    v_label1 = "PASS" if v1["verdict"] == "PASS" else ("CALC" if v1["expr_value"] is not None else "FAIL")
-    fb1 = v1["feedback"] + f" | selected={src1}"
-    say({"type": "verify", "round": 1, "verdict": v_label1, "strict_verdict": v1["verdict"], "issue": v1["issue"], "feedback": fb1, "expr_value": v1["expr_value"]})
-    say({"type": "tool_result", "round": 1, "ok": ans_val1 is not None, "result": ans_val1, "feedback": fb1})
+    UNTRUSTED_ISSUES = {"verify_fail", "no_verify", "calc_error", "no_expression",
+                        "expr_not_from_conditions", "cond_not_in_problem", "duplicate_condition_value"}
 
-    if ans_val1 is not None or mode == "single":
-        ans = num_str(ans_val1) if ans_val1 is not None else None
-        say({"type": "final", "answer": ans, "verified": v1["verdict"] == "PASS", "self_corrected": False,
-             "rounds": 1, "reason": None if ans is not None else "verification_failed",
-             "alternative_answer": num_str(alt1) if alt1 is not None else None,
-             "source": src1,
-             "candidate_answer": None if ans is not None else (a1[:200] or None),
-             "trace": {"attempts": [a1], "fields": v1["fields"], "expression": v1["fields"].get("Expression"),
-                       "tool_result": v1["expr_value"], "answer_field": v1["fields"].get("Answer"),
-                       "verdicts": [v1["verdict"]], "feedback": [fb1], "source": src1},
-             "usage": usage_dict()})
+    def cand_tier(v, src):
+        if v["verdict"] == "PASS" and src == "calculator_expression":
+            return 3
+        if src == "calculator_expression":
+            return 2
+        if v.get("expr_value") is not None and not (UNTRUSTED_ISSUES & set(v.get("issues", []))):
+            return 2
+        if src == "answer_field_over_untrusted_expression":
+            return 1
+        return 0
+
+    def run_core(q_text, round_base=0, label_prefix="", extra_context=None, extra_allowed=None, strict_missing=True):
+        nonlocal tot_prompt_tok, tot_gen_tok
+        attempts, verdicts, feedbacks, fields_list = [], [], [], []
+        r1 = round_base + 1
+        l1 = f"{label_prefix}Attempt 1 · 条件抽取与校验"
+        say({"type": "round_start", "round": r1, "label": l1})
+        say({"type": "stage", "round": r1, "stage": "thinking", "label": "Round 1 · 模型正在列出条件与表达式…"})
+        a1, p1, g1 = gen(round1_prompt(q_text, extra_context),
+                         lambda stxt: say({"type": "delta", "round": r1, "text": stxt}))
+        tot_prompt_tok += len(p1); tot_gen_tok += g1
+        say({"type": "stage", "round": r1, "stage": "verifying", "label": "Tool verify · 正在校验表达式与逆运算…"})
+        v1 = verify_attempt(a1, q_text, strict_missing=strict_missing, extra_allowed=extra_allowed)
+        val1, alt1, src1 = pick_from_verify(v1)
+        tier1 = cand_tier(v1, src1)
+        v_label1 = "PASS" if v1["verdict"] == "PASS" else ("CALC" if v1["expr_value"] is not None else "FAIL")
+        fb1 = v1["feedback"] + f" | selected={src1}"
+        say({"type": "verify", "round": r1, "verdict": v_label1, "strict_verdict": v1["verdict"], "issue": v1["issue"], "feedback": fb1, "expr_value": v1["expr_value"]})
+        say({"type": "tool_result", "round": r1, "ok": val1 is not None, "result": val1, "feedback": fb1})
+        attempts.append(a1); verdicts.append(v1["verdict"]); feedbacks.append(fb1); fields_list.append(v1["fields"])
+
+        best = (v1, val1, alt1, src1, tier1)
+        used_rounds = 1
+        self_corr = False
+
+        if mode != "single" and v1["verdict"] != "PASS":
+            r2 = round_base + 2
+            l2 = f"{label_prefix}Attempt 2 · 根据工具反馈自我纠错"
+            say({"type": "round_start", "round": r2, "label": l2})
+            say({"type": "stage", "round": r2, "stage": "thinking", "label": "Round 2 · 根据校验器反馈重写条件与表达式…"})
+            a2, p2, g2 = gen(round2_prompt(q_text, a1, v1["feedback"], extra_context),
+                             lambda stxt: say({"type": "delta", "round": r2, "text": stxt}))
+            tot_prompt_tok += len(p2); tot_gen_tok += g2
+            say({"type": "stage", "round": r2, "stage": "verifying", "label": "Tool verify · 复核第二轮…"})
+            v2 = verify_attempt(a2, q_text, strict_missing=strict_missing, extra_allowed=extra_allowed)
+            val2, alt2, src2 = pick_from_verify(v2)
+            tier2 = cand_tier(v2, src2)
+            v_label2 = "PASS" if v2["verdict"] == "PASS" else ("CALC" if v2["expr_value"] is not None else "FAIL")
+            fb2 = v2["feedback"] + f" | selected={src2}"
+            say({"type": "verify", "round": r2, "verdict": v_label2, "strict_verdict": v2["verdict"], "issue": v2["issue"], "feedback": fb2, "expr_value": v2["expr_value"]})
+            say({"type": "tool_result", "round": r2, "ok": val2 is not None, "result": val2, "feedback": fb2})
+            attempts.append(a2); verdicts.append(v2["verdict"]); feedbacks.append(fb2); fields_list.append(v2["fields"])
+            used_rounds = 2
+            if tier2 >= tier1:
+                if val2 is not None and val2 != val1:
+                    self_corr = True
+                best = (v2, val2, alt2, src2, tier2)
+
+        bv, val, alt, src, tier = best
+        trusted = tier >= 2 and val is not None
+        out_val = val if trusted else None
+        cand_num = num_str(val) if val is not None else None
+        return {
+            "value": out_val,
+            "answer": num_str(out_val) if out_val is not None else None,
+            "candidate": cand_num if (out_val is None and cand_num is not None) else None,
+            "verified": bv["verdict"] == "PASS",
+            "trusted": trusted,
+            "self_corrected": self_corr,
+            "rounds": used_rounds,
+            "source": src,
+            "trace": {"attempts": attempts, "fields": bv["fields"], "expression": bv["fields"].get("Expression"),
+                      "tool_result": bv["expr_value"], "answer_field": bv["fields"].get("Answer"),
+                      "verdicts": verdicts, "feedback": feedbacks, "source": src},
+        }
+
+    # Multi-part questions: split (1)(2)(3) and solve sequentially with prior answers available
+    stem, parts = split_subquestions(question) if mode in ("v2", "single") else (question, [])
+    if len(parts) >= 2:
+        lines, traces, prior_vals, resolved_vals = [], [], [], []
+        all_verified = True
+        any_sc = False
+        tot_rounds = 0
+        for i, part in enumerate(parts):
+            q_text = (stem + " " + part).strip() if stem else part
+            ctx = None
+            good_prior = [v for v in prior_vals if v is not None]
+            if good_prior:
+                pairs = ", ".join(f"part {chr(65+k)} = {num_str(v)}" for k, v in enumerate(good_prior))
+                ctx = f"Previous parts' verified answers: {pairs}."
+            res = run_core(q_text, round_base=tot_rounds, label_prefix=f"Part ({i+1}) · ",
+                           extra_context=ctx, extra_allowed=prior_vals, strict_missing=False)
+            tot_rounds += res["rounds"]
+            if res["answer"] is not None:
+                lines.append(f"（{i+1}）{res['answer']}")
+                prior_vals.append(res["value"])
+                resolved_vals.append(res["value"])
+            else:
+                lines.append(f"（{i+1}）未通过校验，无法给出确定结果")
+                prior_vals.append(None)
+            all_verified = all_verified and res["verified"]
+            any_sc = any_sc or res["self_corrected"]
+            traces.append(res["trace"])
+        say({"type": "final", "answer": "\n".join(lines), "verified": all_verified,
+             "self_corrected": any_sc, "rounds": tot_rounds,
+             "reason": None if len(resolved_vals) == len(parts) else "partial_unverified",
+             "alternative_answer": None, "source": "multi_part", "candidate_answer": None,
+             "trace": {"subquestions": parts, "parts": traces}, "usage": usage_dict()})
         return
 
-    # Round 2: only when Round 1 produced neither a computable Expression nor a numeric Answer
-    say({"type": "round_start", "round": 2, "label": "Attempt 2 · 首轮未提取到数值结果，自动重试纠错"})
-    say({"type": "stage", "round": 2, "stage": "thinking", "label": "Round 2 · 首轮无可用数值，正在重新生成…"})
-    a2, p2, g2 = gen(round2_prompt(question, a1, v1["feedback"]), lambda s: say({"type": "delta", "round": 2, "text": s}))
-    tot_prompt_tok += len(p2); tot_gen_tok += g2
-    say({"type": "stage", "round": 2, "stage": "verifying", "label": "Tool verify · 复核第二轮…"})
-    v2 = verify_attempt(a2, question)
-    ans_val2, alt2, src2 = pick_from_verify(v2)
-    v_label2 = "PASS" if v2["verdict"] == "PASS" else "CALC"
-    fb2 = v2["feedback"] + f" | selected={src2}"
-    say({"type": "verify", "round": 2, "verdict": v_label2, "strict_verdict": v2["verdict"], "issue": v2["issue"], "feedback": fb2, "expr_value": v2["expr_value"]})
-    say({"type": "tool_result", "round": 2, "ok": ans_val2 is not None, "result": ans_val2, "feedback": fb2})
-
-    if ans_val2 is not None:
-        say({"type": "final", "answer": num_str(ans_val2), "verified": v2["verdict"] == "PASS", "self_corrected": True,
-             "rounds": 2, "reason": None, "alternative_answer": num_str(alt2) if alt2 is not None else None,
-             "source": src2, "candidate_answer": None,
-             "trace": {"attempts": [a1, a2], "fields": v2["fields"], "expression": v2["fields"].get("Expression"),
-                       "tool_result": v2["expr_value"], "answer_field": v2["fields"].get("Answer"),
-                       "verdicts": [v1["verdict"], v2["verdict"]], "feedback": [fb1, fb2], "source": src2},
-             "usage": usage_dict()})
-    else:
-        say({"type": "final", "answer": None, "verified": False, "self_corrected": False,
-             "rounds": 2, "reason": "verification_failed", "candidate_answer": None, "source": "none",
-             "trace": {"attempts": [a1, a2], "fields": v2["fields"], "expression": v2["fields"].get("Expression"),
-                       "tool_result": None, "verdicts": [v1["verdict"], v2["verdict"]], "feedback": [fb1, fb2]},
-             "usage": usage_dict()})
+    r = run_core(question)
+    say({"type": "final", "answer": r["answer"], "verified": r["verified"],
+         "self_corrected": r["self_corrected"], "rounds": r["rounds"],
+         "reason": None if r["answer"] is not None else "verification_failed",
+         "alternative_answer": None, "source": r["source"],
+         "candidate_answer": r["candidate"], "trace": r["trace"], "usage": usage_dict()})
 
 
 HTML_PAGE = r"""<!doctype html>
@@ -899,7 +1072,7 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
     <div class="mi-grid">
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-v2.1-Pro</span><span class="mcard-tag default">默认 · 深度自纠</span></div>
-        <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 最大上下文 448 tokens · 权重 173 MB · 运行内存 ~410 MB</div>
+        <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 最大上下文 640 tokens · 权重 173 MB · 运行内存 ~410 MB</div>
         <div class="mcard-sec">Benchmark · 留出测试集 24 题（未见模板）</div>
         <div class="mcard-metrics">
           <div class="mrow"><span>条件抽取 F1</span><div class="mbar"><i style="width:87.4%"></i></div><b>0.874</b></div>
@@ -1132,9 +1305,10 @@ function addAssistantCard(){
     let badges="";
     if(ev.self_corrected) badges+=`<span class="badge ok">Self-corrected</span>`;
     const failed=ev.answer==null;
-    let main=ev.answer!=null?esc(ev.answer):"未得出数值结果";
+    let main=ev.answer!=null?esc(ev.answer):(ev.reason==="verification_failed"?"未通过校验，未给出确定答案":"未能得出可靠结果");
     let extra="";
-    if(ev.source && ev.source==="answer_field_over_untrusted_expression") extra+=`<div style="font-size:11px;color:#7f93b8;margin-top:4px;font-weight:400">按条件与算式校验选值</div>`;
+    if(ev.candidate_answer && ev.answer==null) extra+=`<div style="font-size:11.5px;color:#8b97ab;margin-top:6px;font-weight:400">未验证参考值（可能有误）：${esc(ev.candidate_answer)}</div>`;
+    else if(ev.answer!=null && ev.verified===false && ev.source==="calculator_expression") extra+=`<div style="font-size:11.5px;color:#8b97ab;margin-top:6px;font-weight:400">计算器算式结果（部分条件检查未全过）</div>`;
     st.fw.innerHTML=`<div class="final-label"><span>FINAL ANSWER</span>${badges}</div><div class="final${failed?" failed":""}">${main}${extra}</div>`;
     if(ev.usage){
       st.meta.style.display="block";
