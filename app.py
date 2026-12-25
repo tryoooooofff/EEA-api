@@ -522,6 +522,31 @@ def rss_mb():
     return None
 
 
+def pick_from_verify(v: dict):
+    """Evidence-based choice between calculator(Expression) and model's Answer field.
+
+    Trust Expression when its structure is sound (Verify inverse equation holds,
+    no numbers outside C1..Cn, all problem conditions present). When Expression
+    looks hallucinated/untrustworthy, fall back to the model's Answer field value
+    and expose the other candidate as alternative_answer.
+    """
+    expr_v = v.get("expr_value")
+    ans_v = None
+    try:
+        ans_v = float(str(v.get("fields", {}).get("Answer", "")).strip())
+    except Exception:
+        ans_v = None
+    iss = set(v.get("issues", []))
+    expr_untrusted = bool({"verify_fail", "no_verify", "calc_error", "expr_not_from_conditions", "cond_not_in_problem"} & iss)
+    if expr_v is not None and (not expr_untrusted or ans_v is None):
+        alt = ans_v if (ans_v is not None and abs(ans_v - expr_v) > 1e-6) else None
+        return expr_v, alt, "calculator_expression"
+    if ans_v is not None:
+        alt = expr_v if (expr_v is not None and abs(ans_v - expr_v) > 1e-6) else None
+        return ans_v, alt, "answer_field_over_untrusted_expression"
+    return None, None, "none"
+
+
 def run_inference(question: str, mode: str = "v2", emit=None):
     mode = mode if mode in ("v2", "single", "raw") else "v2"
     sess, sp = _session, _sp
@@ -592,60 +617,59 @@ def run_inference(question: str, mode: str = "v2", emit=None):
              "self_corrected": False, "rounds": 1, "trace": {"raw": p, "expression": expr}, "usage": usage_dict()})
         return
 
-    # Round 1: calculator-first policy. We trust Expression (computed by calculator), NOT the model's mental-arithmetic Answer: line.
-    r1_label = "Attempt 1 · 条件抽取与计算器求值" if mode == "v2" else "单轮抽取与计算器求值"
+    # Round 1: evidence-based selection between calculator(Expression) and model's Answer line.
+    r1_label = "Attempt 1 · 条件抽取与校验选优" if mode == "v2" else "单轮抽取与校验选优"
     say({"type": "round_start", "round": 1, "label": r1_label})
     say({"type": "stage", "round": 1, "stage": "thinking", "label": "Round 1 · 模型正在列出 C1..Cn 与表达式…"})
     a1, p1, g1 = gen(round1_prompt(question), lambda s: say({"type": "delta", "round": 1, "text": s}))
     tot_prompt_tok += len(p1); tot_gen_tok += g1
-    say({"type": "stage", "round": 1, "stage": "verifying", "label": "Calculator · 正在计算 Expression 并做结构校验…"})
+    say({"type": "stage", "round": 1, "stage": "verifying", "label": "Tool verify · 正在校验 Expression 与逆运算…"})
     v1 = verify_attempt(a1, question)
-    non_slip1 = [i for i in v1["issues"] if i != "answer_mismatch"]
-    clean1 = not non_slip1 and v1["expr_value"] is not None
-    v_label1 = "PASS" if clean1 else ("CALC" if v1["expr_value"] is not None else "FAIL")
-    fb1 = v1["feedback"] + (" [已忽略模型 Answer 行口算偏差，以计算器 Expression 结果为准]" if "answer_mismatch" in v1["issues"] else "")
+    ans_val1, alt1, src1 = pick_from_verify(v1)
+    v_label1 = "PASS" if v1["verdict"] == "PASS" else ("CALC" if v1["expr_value"] is not None else "FAIL")
+    fb1 = v1["feedback"] + f" | selected={src1}"
     say({"type": "verify", "round": 1, "verdict": v_label1, "strict_verdict": v1["verdict"], "issue": v1["issue"], "feedback": fb1, "expr_value": v1["expr_value"]})
-    say({"type": "tool_result", "round": 1, "ok": v1["expr_value"] is not None, "result": v1["expr_value"], "feedback": fb1})
+    say({"type": "tool_result", "round": 1, "ok": ans_val1 is not None, "result": ans_val1, "feedback": fb1})
 
-    # Keep R1 whenever Expression is computable (measured best on held-out samples; avoid R2 overwriting good expressions)
-    if v1["expr_value"] is not None or mode == "single":
-        ans = num_str(v1["expr_value"]) if v1["expr_value"] is not None else None
-        say({"type": "final", "answer": ans, "verified": clean1, "self_corrected": False,
-             "rounds": 1, "reason": None if ans is not None else "no_expression",
+    if ans_val1 is not None or mode == "single":
+        ans = num_str(ans_val1) if ans_val1 is not None else None
+        say({"type": "final", "answer": ans, "verified": v1["verdict"] == "PASS", "self_corrected": False,
+             "rounds": 1, "reason": None if ans is not None else "verification_failed",
+             "alternative_answer": num_str(alt1) if alt1 is not None else None,
+             "source": src1,
              "candidate_answer": None if ans is not None else (a1[:200] or None),
-             "note": "answer computed by calculator from Expression (mental Answer line ignored)",
              "trace": {"attempts": [a1], "fields": v1["fields"], "expression": v1["fields"].get("Expression"),
-                       "tool_result": v1["expr_value"], "verdicts": [v_label1], "strict_verdicts": [v1["verdict"]], "feedback": [fb1]},
+                       "tool_result": v1["expr_value"], "answer_field": v1["fields"].get("Answer"),
+                       "verdicts": [v1["verdict"]], "feedback": [fb1], "source": src1},
              "usage": usage_dict()})
         return
 
-    # Round 2: only triggered when Round 1 failed to produce any computable Expression
-    say({"type": "round_start", "round": 2, "label": "Attempt 2 · 首轮无有效算式，自动重试纠错"})
-    say({"type": "stage", "round": 2, "stage": "thinking", "label": "Round 2 · 首轮未给出可计算 Expression，正在重新生成…"})
+    # Round 2: only when Round 1 produced neither a computable Expression nor a numeric Answer
+    say({"type": "round_start", "round": 2, "label": "Attempt 2 · 首轮未提取到数值结果，自动重试纠错"})
+    say({"type": "stage", "round": 2, "stage": "thinking", "label": "Round 2 · 首轮无可用数值，正在重新生成…"})
     a2, p2, g2 = gen(round2_prompt(question, a1, v1["feedback"]), lambda s: say({"type": "delta", "round": 2, "text": s}))
     tot_prompt_tok += len(p2); tot_gen_tok += g2
-    say({"type": "stage", "round": 2, "stage": "verifying", "label": "Calculator · 复核第二轮 Expression…"})
+    say({"type": "stage", "round": 2, "stage": "verifying", "label": "Tool verify · 复核第二轮…"})
     v2 = verify_attempt(a2, question)
-    non_slip2 = [i for i in v2["issues"] if i != "answer_mismatch"]
-    clean2 = not non_slip2 and v2["expr_value"] is not None
-    v_label2 = "PASS" if clean2 else ("CALC" if v2["expr_value"] is not None else "FAIL")
-    fb2 = v2["feedback"] + (" [已忽略模型 Answer 行口算偏差]" if "answer_mismatch" in v2["issues"] else "")
+    ans_val2, alt2, src2 = pick_from_verify(v2)
+    v_label2 = "PASS" if v2["verdict"] == "PASS" else "CALC"
+    fb2 = v2["feedback"] + f" | selected={src2}"
     say({"type": "verify", "round": 2, "verdict": v_label2, "strict_verdict": v2["verdict"], "issue": v2["issue"], "feedback": fb2, "expr_value": v2["expr_value"]})
-    say({"type": "tool_result", "round": 2, "ok": v2["expr_value"] is not None, "result": v2["expr_value"], "feedback": fb2})
+    say({"type": "tool_result", "round": 2, "ok": ans_val2 is not None, "result": ans_val2, "feedback": fb2})
 
-    if v2["expr_value"] is not None:
-        ans = num_str(v2["expr_value"])
-        say({"type": "final", "answer": ans, "verified": clean2, "self_corrected": True,
-             "rounds": 2, "reason": None, "candidate_answer": None,
-             "note": "answer computed by calculator from Round-2 Expression",
+    if ans_val2 is not None:
+        say({"type": "final", "answer": num_str(ans_val2), "verified": v2["verdict"] == "PASS", "self_corrected": True,
+             "rounds": 2, "reason": None, "alternative_answer": num_str(alt2) if alt2 is not None else None,
+             "source": src2, "candidate_answer": None,
              "trace": {"attempts": [a1, a2], "fields": v2["fields"], "expression": v2["fields"].get("Expression"),
-                       "tool_result": v2["expr_value"], "verdicts": [v_label1, v_label2], "feedback": [fb1, fb2]},
+                       "tool_result": v2["expr_value"], "answer_field": v2["fields"].get("Answer"),
+                       "verdicts": [v1["verdict"], v2["verdict"]], "feedback": [fb1, fb2], "source": src2},
              "usage": usage_dict()})
     else:
         say({"type": "final", "answer": None, "verified": False, "self_corrected": False,
-             "rounds": 2, "reason": "verification_failed", "candidate_answer": None,
+             "rounds": 2, "reason": "verification_failed", "candidate_answer": None, "source": "none",
              "trace": {"attempts": [a1, a2], "fields": v2["fields"], "expression": v2["fields"].get("Expression"),
-                       "tool_result": None, "verdicts": [v_label1, v_label2], "feedback": [fb1, fb2]},
+                       "tool_result": None, "verdicts": [v1["verdict"], v2["verdict"]], "feedback": [fb1, fb2]},
              "usage": usage_dict()})
 
 
@@ -757,7 +781,7 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
     <div class="composer">
       <textarea id="input" placeholder="输入数学问题（建议带数字条件的中文或英文应用题，或直接输入算式）…"></textarea>
       <div class="c-row">
-        <span class="hint">以计算器计算的 Expression 为准（忽略模型口算 Answer 行）；首轮无有效算式时自动进入第二轮</span>
+        <span class="hint">自动在 计算器算式值 与 Answer 值 之间按校验证据选优；两者不一致时下方同时展示另一候选值</span>
         <div class="spacer"></div>
         <button class="btn ghost sm" id="stopBtn" style="display:none">停止</button>
         <button class="btn" id="sendBtn">发送</button>
@@ -903,7 +927,10 @@ function addAssistantCard(){
     if(ev.self_corrected) badges+=`<span class="badge ok">Self-corrected</span>`;
     const failed=!ev.verified && ev.reason!=="calc_error" && ev.answer==null;
     let main=ev.answer!=null?esc(ev.answer):(ev.candidate_answer!=null?`未给出确定答案（候选值：${esc(ev.candidate_answer)}）`:"验证未通过，已拦截错误答案");
-    st.fw.innerHTML=`<div class="final-label"><span>FINAL ANSWER</span>${badges}</div><div class="final${failed?" failed":""}">${main}</div>`;
+    let extra="";
+    if(ev.alternative_answer!=null) extra+=`<div style="font-size:12px;color:#8b97ab;margin-top:6px;font-weight:400">另一候选值（另一来源）：${esc(ev.alternative_answer)}</div>`;
+    if(ev.source && ev.source!=="calculator_expression" && ev.source!=="none") extra+=`<div style="font-size:11px;color:#fbbf24;margin-top:4px;font-weight:400">注：算式未通过逆运算/条件校验，已采用 Answer 字段值</div>`;
+    st.fw.innerHTML=`<div class="final-label"><span>FINAL ANSWER</span>${badges}</div><div class="final${failed?" failed":""}">${main}${extra}</div>`;
     if(ev.usage){
       st.meta.style.display="block";
       st.meta.textContent=`${ev.usage.elapsedMs} ms · prompt ${ev.usage.promptTokens} tok · 生成 ${ev.usage.generatedTokens} tok · ${ev.usage.tokensPerSec||"?"} tok/s · ${ev.rounds||1} 轮`;
@@ -1221,6 +1248,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send(200, {"ok": True, "answer": final.get("answer"), "verified": final.get("verified"),
                              "self_corrected": final.get("self_corrected"), "reason": final.get("reason"),
+                             "alternative_answer": final.get("alternative_answer"), "source": final.get("source"),
                              "candidate_answer": final.get("candidate_answer"),
                              "trace": final.get("trace"), "usage": final.get("usage")})
             return
