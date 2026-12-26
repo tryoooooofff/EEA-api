@@ -66,6 +66,14 @@ DEFAULT_MODEL_CATALOG = {
         "max_new_tokens": 160,
         "ctx_len": 512,
     },
+    "95m-s5": {
+        "label": "NLA-v2.3-Pro (95M)",
+        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-s5/model95m.onnx",
+        "file": "95m-s5.onnx",
+        "profile": "v2",
+        "max_new_tokens": 224,
+        "ctx_len": 640,
+    },
     "95m-s4": {
         "label": "NLA-v2.2-Pro (95M)",
         "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-s4/model95m.onnx",
