@@ -907,31 +907,32 @@ def classify_error(v: dict) -> str:
 
 
 def compact_r1_for_round2(v: dict) -> tuple:
-    """Compact Round-2 context + short actionable Tool feedback (shared with online app.py)."""
+    """Compact Round-2 context + short actionable Tool feedback (identical in app.py and training)."""
     fields = v.get("fields") or {}
     conds = v.get("conds") or []
     lines, seen_vals = [], set()
     for name, val, ignored in conds:
         if ignored:
             continue
-        key = f"n{len(lines) + 1}={num_str(val)}"
-        if float(val) in seen_vals:
+        fv = float(val)
+        if fv in seen_vals:
             continue
-        seen_vals.add(float(val))
+        seen_vals.add(fv)
+        key = f"n{len(lines) + 1}={num_str(val)}"
         lines.append(f"C{len(lines) + 1}: {key}")
         if len(lines) >= 6:
             break
-    count_f = fields.get("Count", "")
-    lines.append(f"Count: {count_f if count_f else (len(lines) if lines else '?')}")
+    # Keep Count consistent with the deduplicated C lines shown in the compact context
+    lines.append(f"Count: {len(lines)}")
     if fields.get("Goal"):
         lines.append(f"Goal: {str(fields['Goal'])[:30]}")
     if fields.get("Expression"):
-        lines.append(f"Expression: {str(fields['Expression'])[:90]}")
+        lines.append(f"Expression: {str(fields['Expression'])[:120]}")
     if fields.get("Answer"):
         m = re.search(r"-?\d+(?:\.\d+)?", fields["Answer"])
         if m:
             lines.append(f"Answer: {m.group(0)}")
-    compact_attempt = "\n".join(lines)[:700]
+    compact_attempt = "\n".join(lines)[:760]
 
     code = classify_error(v)
     parts = [f"err={code}", f"expr_value={num_str(v['expr_value']) if v.get('expr_value') is not None else 'error'}", "verdict=FAIL"]
@@ -942,6 +943,18 @@ def compact_r1_for_round2(v: dict) -> tuple:
         fixes.append("replace_zero_divisor_with_problem_number")
     elif code == "expr_syntax":
         fixes.append("rewrite_valid_expression")
+    elif code == "halluc_cond":
+        fixes.append("remove_extra_condition_C")
+        if v.get("expr_value") is not None and not v.get("expr_not_from_ci"):
+            fixes.append("keep_expression")
+    elif code == "dup_operand":
+        fixes.append("remove_duplicate_C")
+        if v.get("expr_value") is not None and not v.get("expr_not_from_ci"):
+            fixes.append("keep_expression")
+    if "not_integer" in (v.get("issues") or []) and v.get("expr_value") is not None:
+        fixes.append("Type_field_should_be_decimal")
+        if not v.get("expr_not_from_ci"):
+            fixes.append("keep_expression")
     if v.get("outside"):
         fixes.append("outside_C=[" + ",".join(v["outside"][:4]) + "]")
     if v.get("expr_not_from_ci"):
@@ -952,8 +965,8 @@ def compact_r1_for_round2(v: dict) -> tuple:
         fixes.append("dup_C=[" + ",".join(v["dup_vals"][:3]) + "]")
     if not v.get("count_ok", True):
         fixes.append("Count!=C_lines")
-    if v.get("verify_ok") is False:
-        fixes.append("Verify_eq_wrong")
+    if v.get("verify_ok") is False and code in ("verify_eq", "wrong_op"):
+        fixes.append("check_operator_in_expr")
     if fixes:
         parts.append("fix=" + "; ".join(fixes)[:200])
     return compact_attempt, "Tool: " + "; ".join(parts)
