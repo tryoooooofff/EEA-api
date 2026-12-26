@@ -34,6 +34,7 @@ TOKENIZER_PATH = os.environ.get("TOKENIZER_PATH", os.path.join(HERE, "spm.model"
 MODEL_PATH = os.path.join(MODEL_DIR, os.environ.get("MODEL_FILE", "model95m_v2.onnx"))
 MODEL_URL = os.environ.get("MODEL_URL", "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-v2/model95m.onnx")
 KEYS_PATH = os.environ.get("KEYS_PATH", os.path.join(HERE, "keys.json"))
+STATS_PATH = os.environ.get("USAGE_STATS_PATH", os.path.join(HERE, "user_stats.json"))
 MAX_KEYS = int(os.environ.get("MAX_USER_KEYS", "100"))
 MAX_NEW_TOKENS = int(os.environ.get("MAX_NEW_TOKENS", "128"))
 MAX_NEW_TOKENS_CAP = int(os.environ.get("MAX_NEW_TOKENS_CAP", "128"))
@@ -80,6 +81,7 @@ _active_model_id = os.environ.get("DEFAULT_MODEL_ID", "95m-v2")
 _loaded_model_id = None
 _last_switch_ts = 0.0
 _last_issue = 0.0
+_stats_lock = threading.Lock()
 
 
 class ClientGone(Exception):
@@ -135,6 +137,68 @@ def valid_key(key: str) -> bool:
     if keys[h]["calls"] % 5 == 0:
         save_keys(keys)
     return True
+
+
+def is_known_key(key: str) -> bool:
+    """Non-mutating key check (does not bump the legacy 'calls' counter on read-only endpoints)."""
+    if not key:
+        return False
+    if ADMIN_KEY and key == ADMIN_KEY:
+        return True
+    if not key.startswith("sk-eea-"):
+        return False
+    return sha(key) in load_keys()
+
+
+def load_stats() -> dict:
+    try:
+        with open(STATS_PATH, "r", encoding="utf-8") as f:
+            d = json.load(f)
+            return d if isinstance(d, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_stats(d: dict) -> None:
+    tmp = STATS_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, indent=2)
+    os.replace(tmp, STATS_PATH)
+
+
+def record_usage(key: str, final) -> None:
+    """Record one inference request (model_calls / total_tokens / completed_tasks) by sha256(key)."""
+    if not key:
+        return
+    h = sha(key)
+    with _stats_lock:
+        d = load_stats()
+        rec = d.get(h) or {"model_calls": 0, "total_tokens": 0, "completed_tasks": 0, "created_at": int(time.time())}
+        rec["model_calls"] = int(rec.get("model_calls", 0)) + 1
+        u = (final or {}).get("usage") or {}
+        rec["total_tokens"] = (int(rec.get("total_tokens", 0))
+                               + int(u.get("promptTokens", 0) or 0)
+                               + int(u.get("generatedTokens", 0) or 0))
+        if final:
+            rec["completed_tasks"] = int(rec.get("completed_tasks", 0)) + 1
+        rec["last_used"] = int(time.time())
+        d[h] = rec
+        _save_stats(d)
+
+
+def account_info(key: str) -> dict:
+    h = sha(key)
+    with _stats_lock:
+        rec = load_stats().get(h) or {}
+    is_adm = bool(ADMIN_KEY and key == ADMIN_KEY)
+    prefix = "admin-key" if is_adm else (key[:10] + "…" + key[-4:] if len(key) > 16 else key)
+    return {
+        "ok": True, "is_admin": is_adm, "key_prefix": prefix,
+        "model_calls": int(rec.get("model_calls", 0)),
+        "total_tokens": int(rec.get("total_tokens", 0)),
+        "completed_tasks": int(rec.get("completed_tasks", 0)),
+        "last_used": rec.get("last_used") or 0,
+    }
 
 
 """Shared exact calculator + structured-attempt verifier (train / eval / deploy identical)."""
@@ -1017,6 +1081,22 @@ button{font-family:inherit;cursor:pointer}
 .sess-empty{font-size:12px;color:#556078;margin-top:8px}
 .side-foot{margin-top:auto;padding-top:12px;border-top:1px solid var(--border)}
 .key-pill{font-size:12px;color:#9fb3d9;word-break:break-all}
+.acc-ava{width:22px;height:22px;border-radius:50%;background:#23314d;color:#cbd8f5;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.acc-menu{position:fixed;width:210px;background:#131a28;border:1px solid #28344b;border-radius:12px;padding:6px;z-index:90;box-shadow:0 14px 36px rgba(0,0,0,.5)}
+.acc-menu-head{padding:8px 10px 9px;font-size:12px;color:#a9b9d6;border-bottom:1px solid #202b40;margin-bottom:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acc-item{width:100%;display:flex;align-items:center;gap:9px;background:transparent;border:0;color:#dbe6fb;font-size:13px;padding:8px 10px;border-radius:8px;cursor:pointer;text-align:left;font-family:inherit}
+.acc-item:hover{background:#1c263b}
+.acc-item.danger{color:#f0a3ad}
+.acc-item.danger:hover{background:rgba(248,113,113,.1)}
+.acc-item svg{width:15px;height:15px;color:#8b97ab;flex-shrink:0}
+.acc-item.danger svg{color:#f0a3ad}
+.acc-sep{height:1px;background:#202b40;margin:5px 4px}
+.stat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0 14px}
+.stat-box{background:#0f1624;border:1px solid var(--border);border-radius:11px;padding:11px 12px}
+.stat-box .sv{font-size:20px;font-weight:800;color:#e8f1ff;font-variant-numeric:tabular-nums}
+.stat-box .sl{font-size:11.5px;color:var(--muted);margin-top:3px}
+.swi-row{display:flex;align-items:center;justify-content:space-between;padding:9px 0;font-size:13px;color:#dbe6fb}
+.swi-row input{width:auto;margin:0}
 main{flex:1;display:flex;flex-direction:column;min-width:0}
 header{display:flex;align-items:center;gap:10px;padding:14px 24px;border-bottom:1px solid var(--border);background:rgba(12,16,25,.8)}
 header h1{font-size:15px;margin:0;font-weight:700}
@@ -1119,11 +1199,12 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
   <div style="margin-top:14px;font-size:11px;color:var(--muted);padding:0 4px">会话记录</div>
   <div id="sessList"></div>
   <div class="side-foot">
-    <div style="font-size:11px;color:var(--muted);margin-bottom:6px">API Key</div>
-    <div id="keyShort" class="key-pill">未设置</div>
-    <div style="display:flex;gap:6px;margin-top:8px">
-      <button class="btn ghost sm" id="openKeyModal" style="flex:1">管理 Key</button>
-    </div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:6px">账户</div>
+    <button class="btn ghost sm" id="openKeyModal" style="width:100%;display:flex;align-items:center;justify-content:flex-start;gap:8px;padding:8px 10px">
+      <span class="acc-ava" id="sideAvatar">访</span>
+      <span id="sideAccName" style="flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">账户</span>
+      <span style="color:var(--muted);font-weight:700">⋯</span>
+    </button>
   </div>
 </aside>
 <main>
@@ -1132,7 +1213,7 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
     <h1>Problem Solver</h1>
     <span class="badge" id="modelBadge">NLA-v2.1-Pro</span>
     <div class="spacer"></div>
-    <button class="btn ghost sm" id="topKeyBtn">API Key</button>
+    <button class="btn ghost sm" id="topKeyBtn" style="display:inline-flex;align-items:center;gap:6px"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span>账户</span></button>
   </header>
   <div id="chat"><div class="wrap" id="messages"></div></div>
   <footer>
@@ -1155,6 +1236,7 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
   <div class="modal">
     <h3>API Key 管理</h3>
     <p>可以生成一个新 Key（<code>sk-eea-…</code>），或粘贴已有 Key。Key 仅保存在本浏览器 localStorage。</p>
+    <div class="key-pill" style="margin-bottom:8px">当前 Key：<span id="keyShort">未设置</span></div>
     <input id="keyInput" type="text" placeholder="粘贴 Key 或点击生成">
     <div class="row" style="display:flex;gap:8px;flex-wrap:wrap">
       <button class="btn sm" id="genKeyBtn">生成我的 Key</button>
@@ -1164,6 +1246,53 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
     <div id="keyNote" style="font-size:12px;color:#fbbf24;margin-top:10px;line-height:1.5"></div>
     <div class="klist" id="adminKeys"></div>
     <div style="margin-top:10px"><button class="btn ghost sm" id="adminListBtn">管理员查看 Key 列表（用当前管理 Key）</button></div>
+  </div>
+</div>
+
+<div class="acc-menu" id="accountMenu" style="display:none">
+  <div class="acc-menu-head" id="accMenuUser">未登录</div>
+  <button class="acc-item" id="amSettings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>设置</button>
+  <button class="acc-item" id="amApiKey"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>API Key</button>
+  <button class="acc-item" id="amUserInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>用户信息</button>
+  <div class="acc-sep"></div>
+  <button class="acc-item danger" id="amLogout"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>退出登陆</button>
+</div>
+
+<div class="modal-mask" id="settingsModal">
+  <div class="modal">
+    <h3>设置</h3>
+    <p>个人偏好保存在当前浏览器中，保存后立即生效。</p>
+    <label style="font-size:12px;color:var(--muted)">用户名字（昵称）</label>
+    <input id="setUsername" type="text" placeholder="输入你的名字" maxlength="24">
+    <div class="swi-row"><span>Thinking / calculator 面板默认展开</span><input type="checkbox" id="setThinkOpen" checked></div>
+    <div class="swi-row"><span>清空本浏览器全部会话记录</span><button class="btn ghost sm" id="clearSessBtn">清空</button></div>
+    <div class="row" style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+      <button class="btn ghost sm" id="closeSettingsBtn">取消</button>
+      <button class="btn sm" id="saveSettingsBtn">保存设置</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="userInfoModal">
+  <div class="modal">
+    <h3>用户信息</h3>
+    <p>用量按当前使用的 API Key 在服务端统计，重启服务后仍保留。</p>
+    <label style="font-size:12px;color:var(--muted)">用户名字</label>
+    <div style="display:flex;gap:8px;align-items:flex-start">
+      <input id="uiUsername" type="text" maxlength="24" style="flex:1">
+      <button class="btn ghost sm" id="saveUiNameBtn" style="margin-top:2px;white-space:nowrap">改名</button>
+    </div>
+    <div class="stat-grid">
+      <div class="stat-box"><div class="sv" id="uiCalls">-</div><div class="sl">模型调用次数</div></div>
+      <div class="stat-box"><div class="sv" id="uiTokens">-</div><div class="sl">总 token 消耗</div></div>
+      <div class="stat-box"><div class="sv" id="uiTasks">-</div><div class="sl">总完成任务</div></div>
+      <div class="stat-box"><div class="sv" id="uiStatus" style="font-size:14px;line-height:26px">未登录</div><div class="sl">登录状态</div></div>
+    </div>
+    <div class="key-pill" id="uiKeyLine">当前凭证：未设置</div>
+    <div class="row" style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+      <button class="btn ghost sm" id="refreshStatsBtn">刷新数据</button>
+      <button class="btn ghost sm" id="closeUserInfoBtn">关闭</button>
+    </div>
   </div>
 </div>
 
@@ -1357,6 +1486,7 @@ function addAssistantCard(){
       rounds[r]={title:div.querySelector(".att-title"), badge:div.querySelector(".att-badge"),
                  body:div.querySelector(".think-body"), think:div.querySelector(".think"), ver:div.querySelector(".ver-slot"),
                  text:"", toolRow:null, toolExpr:""};
+      rounds[r].think.open=thinkOpenPref();
     }
     return rounds[r];
   }
@@ -1505,7 +1635,7 @@ function openKey(){$("keyInput").value=getKey();$("keyModal").classList.add("sho
 $("openModelInfo").onclick=()=>$("modelInfoModal").classList.add("show");
 $("closeModelInfo").onclick=()=>$("modelInfoModal").classList.remove("show");
 $("modelInfoModal").onclick=e=>{if(e.target===$("modelInfoModal"))$("modelInfoModal").classList.remove("show");};
-$("openKeyModal").onclick=openKey; $("topKeyBtn").onclick=openKey;
+// Account menu bindings are registered in initAccountUI() below.
 $("closeKeyModal").onclick=()=>$("keyModal").classList.remove("show");
 $("saveKeyBtn").onclick=()=>{setKey($("keyInput").value.trim());$("keyModal").classList.remove("show");};
 $("genKeyBtn").onclick=async()=>{
@@ -1562,17 +1692,22 @@ async function loadModels(){
 $("modelSel").onchange=async()=>{
   const key=getKey(); if(!key){openKey();loadModels();return;}
   const target=$("modelSel").value; $("modelSel").disabled=true;
-  const prevText=$("topKeyBtn").textContent; $("topKeyBtn").textContent="切换模型中…";
+  const prevBadge=$("modelBadge").textContent; $("modelBadge").textContent="切换模型中…";
   try{
     const r=await fetch("/v1/models/select",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+key},body:JSON.stringify({model_id:target})});
     const d=await r.json();
     if(!r.ok){alert("模型切换失败："+(d.error||r.status)); await loadModels(); return;}
-    if(d.rss_before_mb&&d.rss_now_mb) $("topKeyBtn").textContent=`内存 ${d.rss_before_mb}→${d.rss_now_mb}MB`;
-    else $("topKeyBtn").textContent=prevText;
-    setTimeout(()=>{$("topKeyBtn").textContent="API Key";},6000);
+    if(d.rss_before_mb&&d.rss_now_mb){
+      $("modelBadge").textContent=`已切换 · 内存 ${d.rss_before_mb}→${d.rss_now_mb}MB`;
+      setTimeout(()=>{loadModels();},5000);
+    }
     await loadModels();
-  }catch(e){alert("模型切换请求异常："+e); await loadModels();}
-  finally{$("modelSel").disabled=false;$("topKeyBtn").textContent=$("topKeyBtn").textContent.startsWith("内存")?$("topKeyBtn").textContent:prevText;}
+    if(d.rss_before_mb&&d.rss_now_mb){
+      $("modelBadge").textContent=`已切换 · 内存 ${d.rss_before_mb}→${d.rss_now_mb}MB`;
+      setTimeout(()=>{const cur=$("modelSel").selectedOptions[0]; if(cur)$("modelBadge").textContent=cur.textContent.split(" · ")[0].split(" (")[0];},5000);
+    }
+  }catch(e){alert("模型切换请求异常："+e); $("modelBadge").textContent=prevBadge; await loadModels();}
+  finally{$("modelSel").disabled=false;if($("modelBadge").textContent==="切换模型中…")$("modelBadge").textContent=prevBadge;}
 };
 
 function setSidebarCollapsed(c){
@@ -1584,7 +1719,99 @@ $("collapseSide").onclick=()=>setSidebarCollapsed(true);
 $("expandSide").onclick=()=>setSidebarCollapsed(false);
 setSidebarCollapsed(localStorage.getItem("eea_sidebar_collapsed")==="1");
 
-refreshKeyShort(); renderSess(); renderChat(); loadModels();
+function thinkOpenPref(){return localStorage.getItem("eea_think_open")!=="0";}
+function getUserName(){
+  const u=(localStorage.getItem("eea_username")||"").trim();
+  if(u) return u;
+  const k=getKey();
+  return k?("用户-"+(k.length>4?k.slice(-4):k)):"未登录";
+}
+function refreshAccountUI(){
+  const n=getUserName(), logged=!!getKey();
+  $("sideAccName").textContent=logged?n:"账户";
+  $("sideAvatar").textContent=logged?n.slice(0,1).toUpperCase():"访";
+  $("accMenuUser").textContent=logged?(n+" · 已登录"):"未登录（请先设置 API Key）";
+}
+function closeAccountMenu(){$("accountMenu").style.display="none";}
+function openAccountMenu(anchor){
+  const m=$("accountMenu"), r=anchor.getBoundingClientRect();
+  m.style.display="block";
+  const mw=m.offsetWidth||210, mh=m.offsetHeight||220;
+  let left=r.right-mw, top=r.bottom+8;
+  if(left<8) left=8;
+  if(top+mh>window.innerHeight-8) top=Math.max(8,r.top-mh-8);
+  m.style.left=left+"px"; m.style.top=top+"px";
+}
+
+async function openUserInfo(){
+  $("uiUsername").value=getUserName();
+  const k=getKey();
+  $("userInfoModal").classList.add("show");
+  await refreshUserStats();
+}
+async function refreshUserStats(){
+  const k=getKey();
+  if(!k){
+    $("uiCalls").textContent="0"; $("uiTokens").textContent="0"; $("uiTasks").textContent="0";
+    $("uiStatus").textContent="未登录"; $("uiKeyLine").textContent="当前凭证：未设置（请通过 API Key 选项登录）";
+    return;
+  }
+  $("uiStatus").textContent="查询中…";
+  try{
+    const r=await fetch("/ui/account/stats",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+k},body:"{}"});
+    const d=await r.json();
+    if(!r.ok){$("uiStatus").textContent="Key 无效";$("uiKeyLine").textContent=d.error||"请先更新 API Key";return;}
+    $("uiCalls").textContent=Number(d.model_calls||0).toLocaleString();
+    $("uiTokens").textContent=Number(d.total_tokens||0).toLocaleString();
+    $("uiTasks").textContent=Number(d.completed_tasks||0).toLocaleString();
+    $("uiStatus").textContent=d.is_admin?"已登录（管理员）":"已登录";
+    $("uiKeyLine").textContent="当前凭证："+(d.key_prefix||"");
+  }catch(e){$("uiStatus").textContent="查询失败";}
+}
+
+(function initAccountUI(){
+  $("topKeyBtn").onclick=e=>{e.stopPropagation();const m=$("accountMenu");if(m.style.display==="block"){closeAccountMenu();}else{openAccountMenu(e.currentTarget);}};
+  $("openKeyModal").onclick=e=>{e.stopPropagation();const m=$("accountMenu");if(m.style.display==="block"){closeAccountMenu();}else{openAccountMenu(e.currentTarget);}};
+  document.addEventListener("click",e=>{if(!$("accountMenu").contains(e.target))closeAccountMenu();});
+  document.addEventListener("keydown",e=>{if(e.key==="Escape")closeAccountMenu();});
+  window.addEventListener("resize",closeAccountMenu);
+
+  $("amSettings").onclick=()=>{closeAccountMenu();$("setUsername").value=getUserName()==="未登录"?"":getUserName();$("setThinkOpen").checked=thinkOpenPref();$("settingsModal").classList.add("show");};
+  $("amApiKey").onclick=()=>{closeAccountMenu();openKey();};
+  $("amUserInfo").onclick=()=>{closeAccountMenu();openUserInfo();};
+  $("amLogout").onclick=()=>{
+    closeAccountMenu();
+    localStorage.removeItem("eea_key"); localStorage.removeItem("eea_username");
+    refreshKeyShort(); refreshAccountUI();
+    openKey();
+    $("keyInput").value=""; $("keyNote").textContent="已退出当前账户。请重新输入或生成一个 API Key 后继续使用。";
+  };
+
+  $("closeSettingsBtn").onclick=()=>$("settingsModal").classList.remove("show");
+  $("settingsModal").onclick=e=>{if(e.target===$("settingsModal"))$("settingsModal").classList.remove("show");};
+  $("saveSettingsBtn").onclick=()=>{
+    const v=$("setUsername").value.trim();
+    if(v)localStorage.setItem("eea_username",v); else localStorage.removeItem("eea_username");
+    localStorage.setItem("eea_think_open",$("setThinkOpen").checked?"1":"0");
+    refreshAccountUI(); $("settingsModal").classList.remove("show");
+  };
+  $("clearSessBtn").onclick=()=>{
+    if(confirm("确定清空本浏览器保存的全部会话记录吗？此操作不可恢复。")){
+      history=[]; activeId=null; saveSessions(); renderSess(); renderChat();
+    }
+  };
+
+  $("closeUserInfoBtn").onclick=()=>$("userInfoModal").classList.remove("show");
+  $("userInfoModal").onclick=e=>{if(e.target===$("userInfoModal"))$("userInfoModal").classList.remove("show");};
+  $("refreshStatsBtn").onclick=()=>refreshUserStats();
+  $("saveUiNameBtn").onclick=()=>{
+    const v=$("uiUsername").value.trim();
+    if(v)localStorage.setItem("eea_username",v); else localStorage.removeItem("eea_username");
+    refreshAccountUI(); $("uiUsername").value=getUserName();
+  };
+})();
+
+refreshKeyShort(); refreshAccountUI(); renderSess(); renderChat(); loadModels();
 </script></body></html>"""
 
 
@@ -1714,8 +1941,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": bool(hit), "revoked": len(hit)})
             return
 
+        if self.path == "/ui/account/stats":
+            key = self._bearer()
+            if not is_known_key(key):
+                self._send(401, {"error": "unauthorized"})
+                return
+            self._send(200, account_info(key))
+            return
+
         if self.path == "/v1/stream":
-            if not valid_key(self._bearer()):
+            tok = self._bearer()
+            if not valid_key(tok):
                 self._send(401, {"error": "unauthorized"})
                 return
             body = self._read_json()
@@ -1731,10 +1967,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache")
             self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
+            final_box = []
+
+            def emit_and_track(ev):
+                if isinstance(ev, dict) and ev.get("type") == "final":
+                    final_box.append(ev)
+                self._sse(ev)
+
             try:
                 with _lock:
                     self._maybe_switch_locked(body)
-                    run_inference(prompt, mode, emit=self._sse)
+                    run_inference(prompt, mode, emit=emit_and_track)
             except ClientGone:
                 print("client disconnected during stream", flush=True)
             except Exception as e:
@@ -1743,10 +1986,13 @@ class Handler(BaseHTTPRequestHandler):
                     self._sse({"type": "error", "message": str(e)[:200]})
                 except Exception:
                     pass
+            finally:
+                record_usage(tok, final_box[0] if final_box else None)
             return
 
         if self.path in ("/v1/solve", "/v1/chat/completions"):
-            if not valid_key(self._bearer()):
+            tok = self._bearer()
+            if not valid_key(tok):
                 self._send(401, {"error": "unauthorized"})
                 return
             body = self._read_json()
@@ -1767,6 +2013,8 @@ class Handler(BaseHTTPRequestHandler):
                 print("error:", repr(e), flush=True)
                 self._send(500, {"error": "inference failed"})
                 return
+            finally:
+                record_usage(tok, final or None)
             self._send(200, {"ok": True, "answer": final.get("answer"), "verified": final.get("verified"),
                              "self_corrected": final.get("self_corrected"), "reason": final.get("reason"),
                              "alternative_answer": final.get("alternative_answer"), "source": final.get("source"),
