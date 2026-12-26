@@ -35,8 +35,9 @@ MODEL_PATH = os.path.join(MODEL_DIR, os.environ.get("MODEL_FILE", "model95m_v2.o
 MODEL_URL = os.environ.get("MODEL_URL", "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-v2/model95m.onnx")
 KEYS_PATH = os.environ.get("KEYS_PATH", os.path.join(HERE, "keys.json"))
 MAX_KEYS = int(os.environ.get("MAX_USER_KEYS", "100"))
-MAX_NEW_TOKENS = int(os.environ.get("MAX_NEW_TOKENS", "224"))
-CTX_LEN = int(os.environ.get("CTX_LEN", "640"))
+MAX_NEW_TOKENS = int(os.environ.get("MAX_NEW_TOKENS", "128"))
+MAX_NEW_TOKENS_CAP = int(os.environ.get("MAX_NEW_TOKENS_CAP", "128"))
+CTX_LEN = int(os.environ.get("CTX_LEN", "512"))
 BOS_ID = int(os.environ.get("BOS_ID", "3"))
 EOS_ID = int(os.environ.get("EOS_ID", "4"))
 MODEL_CATALOG_PATH = os.environ.get("MODEL_CATALOG_PATH", os.path.join(HERE, "models.json"))
@@ -67,8 +68,8 @@ DEFAULT_MODEL_CATALOG = {
         "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-s4/model95m.onnx",
         "file": "95m-s4.onnx",
         "profile": "v2",
-        "max_new_tokens": 224,
-        "ctx_len": 640,
+        "max_new_tokens": 128,
+        "ctx_len": 512,
     },
 }
 
@@ -537,6 +538,10 @@ def _load_model(mid: str):
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = 1
     opts.inter_op_num_threads = 1
+    # Low-RAM hosts (512 MB): with no KV cache every token has a new sequence length, so a
+    # memory arena / cached mem patterns retain many large logits buffers (seq x 32k fp32).
+    opts.enable_cpu_mem_arena = False
+    opts.enable_mem_pattern = False
     sess = ort.InferenceSession(path, sess_options=opts, providers=["CPUExecutionProvider"])
     sp = spm.SentencePieceProcessor(model_file=TOKENIZER_PATH)
     print(f"model loaded: id={mid} path={path}", flush=True)
@@ -623,27 +628,67 @@ def init():
     print("model loaded:", _loaded_model_id, "inputs:", [i.name for i in _session.get_inputs()], flush=True)
 
 
+def _dedup_for_round2(text: str, max_repeats: int = 2, max_chars: int = 900) -> str:
+    """Collapse runaway repeated lines in a failed attempt before feeding it back in Round 2."""
+    out, seen = [], {}
+    for line in str(text or "").splitlines():
+        s = line.strip()
+        if s and seen.get(s, 0) >= max_repeats:
+            continue
+        if s:
+            seen[s] = seen.get(s, 0) + 1
+        out.append(line)
+    return "\n".join(out)[:max_chars]
+
+
+def _is_looping(prev_text: str, gen_count: int) -> bool:
+    if gen_count < 24 or gen_count % 4 != 0:
+        return False
+    from collections import Counter
+    nl = [ln.strip() for ln in prev_text.splitlines() if ln.strip()]
+    if nl and Counter(nl[-12:]).most_common(1)[0][1] >= 3:
+        return True
+    if len(prev_text) >= 48:
+        tail = prev_text[-48:]
+        if tail[-16:] == tail[-32:-16] == tail[-48:-32]:
+            return True
+    return False
+
+
 def generate_text(prompt: str, on_piece=None, sess=None, sp=None, max_new=None, ctx_len=None):
-    """Greedy decode with v2 stop rule: stop after Answer value line is closed."""
+    """Greedy decode with v2 stop rule + repetition guard and bounded sequence length.
+
+    No KV cache: full-prefix forward runs per token, so we must keep total seq length bounded
+    to avoid huge seq x vocab logits buffers and O(L^2) CPU cost on 1 vCPU / 512 MB.
+    """
     sess = sess if sess is not None else _session
     sp = sp if sp is not None else _sp
     max_new = max_new or MAX_NEW_TOKENS
     ctx_len = ctx_len or CTX_LEN
     prompt_ids = list(sp.encode(prompt))
+    max_prompt = max(64, ctx_len - max_new - 4)
+    if len(prompt_ids) > max_prompt:
+        # Keep head (conditions) and tail (question sentence) if prompt alone is too long
+        head_n = int(max_prompt * 0.7)
+        tail_n = max_prompt - head_n
+        prompt_ids = prompt_ids[:head_n] + prompt_ids[-tail_n:]
     ids = [BOS_ID] + prompt_ids
     input_name = sess.get_inputs()[0].name
     limit = min(max_new, max(1, ctx_len - len(ids)))
     prev_text = ""
+    gen_ids = []
     gen_count = 0
     for _ in range(limit):
         arr = np.array([ids], dtype=np.int64)
-        out = sess.run(None, {input_name: arr})[0]
-        best = int(np.argmax(out[0, -1, :]))
+        logits = sess.run(None, {input_name: arr})[0]
+        best = int(np.argmax(logits[0, -1, :]))
+        del logits, arr
         if best == EOS_ID:
             break
         ids.append(best)
+        gen_ids.append(best)
         gen_count += 1
-        cur = sp.decode_ids(ids[len(prompt_ids) + 1:])
+        cur = sp.decode_ids(gen_ids)
         piece = cur[len(prev_text):]
         prev_text = cur
         if piece and on_piece is not None:
@@ -653,6 +698,8 @@ def generate_text(prompt: str, on_piece=None, sess=None, sp=None, max_new=None, 
             break
         st = prev_text.lstrip()
         if st.lower().startswith("confirm") and "\n" in st:
+            break
+        if _is_looping(prev_text, gen_count):
             break
     return prev_text.strip(), prompt_ids, gen_count
 
@@ -699,8 +746,8 @@ def run_inference(question: str, mode: str = "v2", emit=None):
     sess, sp = _session, _sp
     cur_mid = _loaded_model_id or _active_model_id
     mcfg = catalog().get(cur_mid, {})
-    m_max_new = mcfg.get("max_new_tokens", MAX_NEW_TOKENS)
-    m_ctx = mcfg.get("ctx_len", CTX_LEN)
+    m_max_new = min(int(mcfg.get("max_new_tokens", MAX_NEW_TOKENS)), MAX_NEW_TOKENS_CAP)
+    m_ctx = min(int(mcfg.get("ctx_len", CTX_LEN)), CTX_LEN)
     profile = mcfg.get("profile", "v2")
 
     def gen(prompt, cb):
@@ -807,7 +854,7 @@ def run_inference(question: str, mode: str = "v2", emit=None):
             l2 = f"{label_prefix}Attempt 2 · 根据工具反馈自我纠错"
             say({"type": "round_start", "round": r2, "label": l2})
             say({"type": "stage", "round": r2, "stage": "thinking", "label": "Round 2 · 根据校验器反馈重写条件与表达式…"})
-            a2, p2, g2 = gen(round2_prompt(q_text, a1, v1["feedback"], extra_context),
+            a2, p2, g2 = gen(round2_prompt(q_text, _dedup_for_round2(a1), v1["feedback"], extra_context),
                              lambda stxt: say({"type": "delta", "round": r2, "text": stxt}))
             tot_prompt_tok += len(p2); tot_gen_tok += g2
             say({"type": "stage", "round": r2, "stage": "verifying", "label": "Tool verify · 复核第二轮…"})
@@ -870,6 +917,7 @@ def run_inference(question: str, mode: str = "v2", emit=None):
             all_verified = all_verified and res["verified"]
             any_sc = any_sc or res["self_corrected"]
             traces.append(res["trace"])
+        _trim_memory()
         say({"type": "final", "answer": "\n".join(lines), "verified": all_verified,
              "self_corrected": any_sc, "rounds": tot_rounds,
              "reason": None if len(resolved_vals) == len(parts) else "partial_unverified",
@@ -878,6 +926,7 @@ def run_inference(question: str, mode: str = "v2", emit=None):
         return
 
     r = run_core(question)
+    _trim_memory()
     say({"type": "final", "answer": r["answer"], "verified": r["verified"],
          "self_corrected": r["self_corrected"], "rounds": r["rounds"],
          "reason": None if r["answer"] is not None else "verification_failed",
@@ -1080,7 +1129,7 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
     <div class="mi-grid">
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-v2.1-Pro</span><span class="mcard-tag default">默认 · 深度自纠</span></div>
-        <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 最大上下文 640 tokens · 权重 173 MB · 运行内存 ~410 MB</div>
+        <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 最大上下文 512 tokens · 权重 173 MB · 运行内存 ~420–470 MB</div>
         <div class="mcard-sec">Benchmark · 留出测试集 24 题（未见模板）</div>
         <div class="mcard-metrics">
           <div class="mrow"><span>条件抽取 F1</span><div class="mbar"><i style="width:87.4%"></i></div><b>0.874</b></div>
