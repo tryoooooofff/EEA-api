@@ -441,6 +441,20 @@ def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
     if expr_not_from_ci and (non_dist or expr_nums):
         issues.append("expr_not_from_conditions")
 
+    # Extracted non-distractor conditions that never appear in Expression (e.g. 1/8 ignoring 12)
+    unused_vals = []
+    if expr_clean and non_dist_vals:
+        for v in sorted(non_dist_vals):
+            if _near(v, expr_nums, 1e-5):
+                continue
+            if _near(v * 100.0, expr_nums, 1e-5) or _near(v / 100.0, expr_nums, 1e-5):
+                continue
+            if _near(v, list(EXPR_CONSTANTS), 1e-5):
+                continue
+            unused_vals.append(num_str(v))
+    if unused_vals and not expr_not_from_ci:
+        issues.append("unused_condition")
+
     # Ci values must come from question numbers (or percent fraction / 半=0.5 / prior-part results)
     q_nums = numbers_in(strip_subq_markers(question))
     q_ok_vals = list(q_nums) + [p / 100.0 for p in pcts] + extra
@@ -500,6 +514,8 @@ def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
         issue = "count_mismatch"
     elif missing and strict_missing:
         issue = "missing_condition"
+    elif unused_vals:
+        issue = "unused_condition"
     elif "answer_mismatch" in issues:
         issue = "answer_mismatch"
     elif "verify_fail" in issues or "no_verify" in issues:
@@ -518,6 +534,7 @@ def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
         f"not_in_conditions=[{', '.join(expr_not_from_ci)}]; "
         f"duplicate_conditions=[{', '.join(dup_vals)}]; "
         f"repeated_operands=[{', '.join(repeat_vals)}]; "
+        f"unused_conditions=[{', '.join(unused_vals)}]; "
         f"issues=[{', '.join(issues)}]; verdict={verdict}; issue={issue}"
     )
     return {
@@ -526,7 +543,7 @@ def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
         "missing": missing, "dup_vals": dup_vals, "repeat_vals": repeat_vals,
         "type_ok": type_ok, "verify_ok": verify_ok, "count_ok": count_ok,
         "strict_missing": strict_missing, "calc_kind": calc_kind,
-        "expr_not_from_ci": expr_not_from_ci, "outside": outside,
+        "expr_not_from_ci": expr_not_from_ci, "outside": outside, "unused": unused_vals,
     }
 
 
@@ -556,6 +573,23 @@ def _gen_expr_candidates(base_exprs, cond_vals, max_c=450):
             cands.append(s)
 
     cond_vals = [v for v in dict.fromkeys(round(float(x), 8) for x in cond_vals) if abs(v) < 1e7][:8]
+    # Work/rate reciprocal templates (e.g. 甲 12 天、乙 8 天合作 -> 1/(1/12+1/8) or 12*8/(12+8))
+    rvals = [v for v in cond_vals if abs(v) > 1e-9]
+    if len(rvals) >= 2:
+        for a, b in itertools.permutations(rvals[:5], 2):
+            A, B = num_str(a), num_str(b)
+            add(f"1/(1/{A}+1/{B})")
+            add(f"1/(1/{A}-1/{B})")
+            add(f"{A}*{B}/({A}+{B})")
+            add(f"{A}*{B}/({B}-{A})")
+            add(f"1/{A}+1/{B}")
+            add(f"1/({A}+{B})")
+    if len(rvals) >= 3:
+        for a, b, c in itertools.permutations(rvals[:4], 3):
+            A, B, C = num_str(a), num_str(b), num_str(c)
+            add(f"1/(1/{A}+1/{B}+1/{C})")
+            add(f"1/(1/{A}+1/{B}-1/{C})")
+            add(f"{A}*{B}*{C}/({A}*{B}+{A}*{C}+{B}*{C})")
     for E in base_exprs:
         E = (E or "").strip()
         if not E:
@@ -640,7 +674,7 @@ def _expr_cand_score(v):
     if "answer_mismatch" not in iss and v["fields"].get("Answer") is not None:
         s += 80
     if v.get("verify_ok") is True:
-        s += 30
+        s += 10
     if not v.get("expr_not_from_ci"):
         s += 50
     if not v.get("dup_vals") and not v.get("outside"):
@@ -649,6 +683,8 @@ def _expr_cand_score(v):
         s += 15
     if "cond_not_in_problem" in iss:
         s -= 25
+    if "unused_condition" in iss:
+        s -= 40
     return s
 
 
@@ -885,6 +921,8 @@ def classify_error(v: dict) -> str:
         return "missing_cond" if non_dist_vals else "missing_cond"
     if v.get("missing"):
         return "missing_cond"
+    if "unused_condition" in issues:
+        return "missing_cond"
     if not v.get("count_ok", True):
         return "missing_cond"
     if v.get("repeat_vals"):
@@ -953,6 +991,9 @@ def compact_r1_for_round2(v: dict) -> tuple:
         fixes.append("expr_not_in_C=[" + ",".join(v["expr_not_from_ci"][:4]) + "]")
     if v.get("missing"):
         fixes.append("missing=[" + ",".join(v["missing"][:5]) + "]")
+    if v.get("unused"):
+        fixes.append("unused_C=[" + ",".join(v["unused"][:4]) + "]")
+        fixes.append("use_all_C_in_expr")
     if v.get("dup_vals"):
         fixes.append("dup_C=[" + ",".join(v["dup_vals"][:3]) + "]")
     if not v.get("count_ok", True):
