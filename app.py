@@ -1047,6 +1047,7 @@ def run_inference(question: str, mode: str = "v2", emit=None):
 HTML_PAGE = r"""<!doctype html>
 <html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>EAA Studio · v2 Self-Correcting</title>
+<script>try{var t=localStorage.getItem("eea_theme")||"dark";if(t==="auto")t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="dark";}</script>
 <style>
 :root{color-scheme:dark;--bg:#0a0d14;--sb:#0e131d;--panel:#121826;--border:#222b3d;--text:#e8edf7;--muted:#8b97ab;--acc:#4f7cff;--ok:#34d399;--err:#f87171;--warn:#fbbf24}
 *{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:#283652 transparent}
@@ -1187,6 +1188,72 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
 .modal p{font-size:12.5px;color:var(--muted);margin:0 0 14px;line-height:1.6}
 .modal input{width:100%;margin-bottom:10px}
 .klist{margin-top:10px;font-size:12px;color:#b8c4d8;max-height:160px;overflow:auto}
+html[lang="en"] .mrow>span{width:132px}
+html[data-theme="light"]{color-scheme:light;--bg:#f4f6fb;--sb:#ffffff;--panel:#ffffff;--border:#e2e8f2;--text:#1a2333;--muted:#667085;--ok:#15803d;--err:#dc2626}
+html[data-theme="light"] *{scrollbar-color:#cbd5e1 transparent}
+html[data-theme="light"] ::-webkit-scrollbar-thumb{background:#cbd5e1;border-color:transparent}
+html[data-theme="light"] ::-webkit-scrollbar-thumb:hover{background:#94a3b8}
+html[data-theme="light"] .brand{background:linear-gradient(90deg,#2f5bff,#7c3aed);-webkit-background-clip:text;color:transparent}
+html[data-theme="light"] .side-toggle{color:#667085}
+html[data-theme="light"] .side-toggle:hover{background:#eef2f8;color:#1f2937}
+html[data-theme="light"] .btn.ghost{background:#f2f5fa;color:#344054;border-color:#e2e8f2}
+html[data-theme="light"] .btn.ghost:hover{background:#e8eef8}
+html[data-theme="light"] .sess{color:#475467}
+html[data-theme="light"] .sess:hover{background:#eef2f8}
+html[data-theme="light"] .sess.active{background:#e7eeff;color:#1d4ed8}
+html[data-theme="light"] .sess.pinned{border-color:#c7d6f5;background:#f3f6ff}
+html[data-theme="light"] .s-btn{color:#667085}
+html[data-theme="light"] .s-btn:hover{background:#e2e8f2;color:#1f2937}
+html[data-theme="light"] .sess-empty{color:#98a2b3}
+html[data-theme="light"] .key-pill{color:#475467}
+html[data-theme="light"] .acc-ava{background:#e4ecff;color:#2f5bff}
+html[data-theme="light"] .acc-menu{background:#ffffff;border-color:#e2e8f2;box-shadow:0 14px 36px rgba(15,23,42,.14)}
+html[data-theme="light"] .acc-menu-head{color:#475467;border-color:#e2e8f2}
+html[data-theme="light"] .acc-item{color:#1f2937}
+html[data-theme="light"] .acc-item:hover{background:#f2f5fa}
+html[data-theme="light"] .acc-item.danger{color:#dc2626}
+html[data-theme="light"] .acc-item.danger:hover{background:#fef2f2}
+html[data-theme="light"] .acc-item.danger svg{color:#dc2626}
+html[data-theme="light"] .acc-sep{background:#e2e8f2}
+html[data-theme="light"] .stat-box{background:#f8faff;border-color:#e2e8f2}
+html[data-theme="light"] .stat-box .sv{color:#1a2333}
+html[data-theme="light"] .swi-row{color:#1f2937}
+html[data-theme="light"] header{background:rgba(255,255,255,.86);border-color:#e2e8f2}
+html[data-theme="light"] .badge{background:#eaf1ff;color:#2f5bff;border-color:#cddcff}
+html[data-theme="light"] select,html[data-theme="light"] input{background-color:#ffffff;color:#1a2333;border-color:#d5dce8}
+html[data-theme="light"] #modelSel{background-color:#ffffff;color:#344054;border-color:#d5dce8}
+html[data-theme="light"] .ex{background:#ffffff;color:#344054;border-color:#e2e8f2}
+html[data-theme="light"] .ex:hover{background:#f5f8ff;border-color:#b6c9f7}
+html[data-theme="light"] .status-row{color:#475467}
+html[data-theme="light"] .think-body{border-left-color:#e2e8f2;color:#475569}
+html[data-theme="light"] details.think summary{color:#667085}
+html[data-theme="light"] details.think summary:hover{color:#1f2937}
+html[data-theme="light"] .attempt{background:#f8fafc;border-color:#e2e8f2}
+html[data-theme="light"] .att-head{color:#475467}
+html[data-theme="light"] .att-badge{background:#eef2f8;color:#475467;border-color:#dce4f2}
+html[data-theme="light"] details.tool-call summary{color:#667085}
+html[data-theme="light"] details.tool-call summary:hover{color:#1f2937}
+html[data-theme="light"] .tool-call-body{border-left-color:#e2e8f2;color:#64748b}
+html[data-theme="light"] .final{background:#eef5ff;border-color:#c7dbff;color:#16305c}
+html[data-theme="light"] .final.failed{background:#fff1f2;border-color:#fecdd3;color:#9f1239}
+html[data-theme="light"] .final-label{color:#2f5bff}
+html[data-theme="light"] footer{background:linear-gradient(180deg,transparent,#f4f6fb 30%)}
+html[data-theme="light"] .composer{box-shadow:0 8px 30px rgba(15,23,42,.07)}
+html[data-theme="light"] .modal-mask{background:rgba(15,23,42,.35)}
+html[data-theme="light"] .mcard{background:#f8faff;border-color:#e2e8f2}
+html[data-theme="light"] .mcard-name{color:#1a2333}
+html[data-theme="light"] .mcard-tag.default{background:rgba(47,91,255,.09);color:#2f5bff;border-color:rgba(47,91,255,.25)}
+html[data-theme="light"] .mcard-tag.fast{background:rgba(21,128,61,.08);color:#15803d;border-color:rgba(21,128,61,.25)}
+html[data-theme="light"] .mcard-tag.beta{background:rgba(124,58,237,.08);color:#7c3aed;border-color:rgba(124,58,237,.3)}
+html[data-theme="light"] .mcard-params{color:#475467}
+html[data-theme="light"] .mcard-params span{color:#1f2937}
+html[data-theme="light"] .mrow{color:#475467}
+html[data-theme="light"] .mrow>span{color:#667085}
+html[data-theme="light"] .mrow>b{color:#1f2937}
+html[data-theme="light"] .mbar{background:#e5ebf5}
+html[data-theme="light"] .mcard-pos{color:#475467;border-top-color:#e2e8f2}
+html[data-theme="light"] .mcard-pos b{color:#2f5bff}
+html[data-theme="light"] .klist{color:#475467}
 </style></head><body>
 <aside>
   <div class="side-head">
@@ -1264,6 +1331,17 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
     <p>个人偏好保存在当前浏览器中，保存后立即生效。</p>
     <label style="font-size:12px;color:var(--muted)">用户名字（昵称）</label>
     <input id="setUsername" type="text" placeholder="输入你的名字" maxlength="24">
+    <label style="font-size:12px;color:var(--muted);display:block;margin-top:4px">语言</label>
+    <select id="setLang" style="width:100%;margin-bottom:10px">
+      <option value="zh">简体中文</option>
+      <option value="en">English</option>
+    </select>
+    <label style="font-size:12px;color:var(--muted);display:block;margin-top:4px">背景颜色</label>
+    <select id="setTheme" style="width:100%;margin-bottom:10px">
+      <option value="dark">深色（默认）</option>
+      <option value="light">亮色</option>
+      <option value="auto">跟随系统</option>
+    </select>
     <div class="swi-row"><span>Thinking / calculator 面板默认展开</span><input type="checkbox" id="setThinkOpen" checked></div>
     <div class="swi-row"><span>清空本浏览器全部会话记录</span><button class="btn ghost sm" id="clearSessBtn">清空</button></div>
     <div class="row" style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
@@ -1429,12 +1507,12 @@ function renderSess(){
 
 function renderHero(){
   $("messages").innerHTML=`<div class="hero"><h2>EAA Studio · Self-Correcting Solver</h2>
-  <p>条件抽取（C1..Cn）→ 计算器校验选优 → 自动输出最终答案</p>
+  <p>${T("条件抽取（C1..Cn）→ 计算器校验选优 → 自动输出最终答案","Condition extraction (C1..Cn) → Calculator verification → Final answer")}</p>
   <div class="ex-grid">
-    <button class="ex" data-q="1+2=?"><b>纯算式快速通道</b>1+2=?</button>
-    <button class="ex" data-q="Depot 42 had 86 items. It received 17 and later shipped 23. How many remain?"><b>多步条件（英文）</b>Depot 42 had 86 items. It received 17 and later shipped 23. How many remain?</button>
-    <button class="ex" data-q="Solve 4x+7=35"><b>一元一次方程</b>Solve 4x+7=35</button>
-    <button class="ex" data-q="仓库编号42原有86件，收到17件后又发出23件。还剩多少件？"><b>多步条件（中文）</b>仓库编号42原有86件，收到17件后又发出23件。还剩多少件？</button>
+    <button class="ex" data-q="1+2=?"><b>${T("纯算式快速通道","Arithmetic fast lane")}</b>1+2=?</button>
+    <button class="ex" data-q="Depot 42 had 86 items. It received 17 and later shipped 23. How many remain?"><b>${T("多步条件（英文）","Multi-condition (EN)")}</b>Depot 42 had 86 items. It received 17 and later shipped 23. How many remain?</button>
+    <button class="ex" data-q="Solve 4x+7=35"><b>${T("一元一次方程","Linear equation")}</b>Solve 4x+7=35</button>
+    <button class="ex" data-q="仓库编号42原有86件，收到17件后又发出23件。还剩多少件？"><b>${T("多步条件（中文）","Multi-condition (ZH)")}</b>仓库编号42原有86件，收到17件后又发出23件。还剩多少件？</button>
   </div></div>`;
   document.querySelectorAll(".ex").forEach(b=>b.onclick=()=>{$("input").value=b.dataset.q; send();});
 }
@@ -1585,7 +1663,7 @@ function addAssistantCard(){
 
 async function send(){
   const q=$("input").value.trim(), key=getKey();
-  if(!key){openKey();$("keyNote").textContent="请先输入或生成一个 API Key。";return;}
+  if(!key){openKey();$("keyNote").textContent=T("请先输入或生成一个 API Key。","Please enter or generate an API Key first.");return;}
   if(!q)return;
   if(ctrl){ctrl.abort();ctrl=null;}
   let sess=history.find(s=>s.id===activeId);
@@ -1728,9 +1806,9 @@ function getUserName(){
 }
 function refreshAccountUI(){
   const n=getUserName(), logged=!!getKey();
-  $("sideAccName").textContent=logged?n:"账户";
-  $("sideAvatar").textContent=logged?n.slice(0,1).toUpperCase():"访";
-  $("accMenuUser").textContent=logged?(n+" · 已登录"):"未登录（请先设置 API Key）";
+  $("sideAccName").textContent=logged?n:T("账户","Account");
+  $("sideAvatar").textContent=logged?n.slice(0,1).toUpperCase():T("访","G");
+  $("accMenuUser").textContent=logged?(n+(getLang()==="en"?" · Signed in":" · 已登录")):T("未登录（请先设置 API Key）","Not signed in (set an API Key first)");
 }
 function closeAccountMenu(){$("accountMenu").style.display="none";}
 function openAccountMenu(anchor){
@@ -1753,20 +1831,109 @@ async function refreshUserStats(){
   const k=getKey();
   if(!k){
     $("uiCalls").textContent="0"; $("uiTokens").textContent="0"; $("uiTasks").textContent="0";
-    $("uiStatus").textContent="未登录"; $("uiKeyLine").textContent="当前凭证：未设置（请通过 API Key 选项登录）";
+    $("uiStatus").textContent=T("未登录","Signed out");
+    $("uiKeyLine").textContent=T("当前凭证：未设置（请通过 API Key 选项登录）","Credential: none (log in via API Key)");
     return;
   }
-  $("uiStatus").textContent="查询中…";
+  $("uiStatus").textContent=T("查询中…","Loading…");
   try{
     const r=await fetch("/ui/account/stats",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+k},body:"{}"});
     const d=await r.json();
-    if(!r.ok){$("uiStatus").textContent="Key 无效";$("uiKeyLine").textContent=d.error||"请先更新 API Key";return;}
+    if(!r.ok){$("uiStatus").textContent=T("Key 无效","Invalid Key");$("uiKeyLine").textContent=d.error||T("请先更新 API Key","Please update your API Key");return;}
     $("uiCalls").textContent=Number(d.model_calls||0).toLocaleString();
     $("uiTokens").textContent=Number(d.total_tokens||0).toLocaleString();
     $("uiTasks").textContent=Number(d.completed_tasks||0).toLocaleString();
-    $("uiStatus").textContent=d.is_admin?"已登录（管理员）":"已登录";
-    $("uiKeyLine").textContent="当前凭证："+(d.key_prefix||"");
-  }catch(e){$("uiStatus").textContent="查询失败";}
+    $("uiStatus").textContent=d.is_admin?T("已登录（管理员）","Signed in (admin)"):T("已登录","Signed in");
+    $("uiKeyLine").textContent=T("当前凭证：","Credential: ")+(d.key_prefix||"");
+  }catch(e){$("uiStatus").textContent=T("查询失败","Query failed");}
+}
+
+const I18N_ZH={
+  "会话记录":"Chats","模型介绍":"Model Info","账户":"Account","新建会话":"New Chat",
+  "生成":"Generate","关闭":"Close","保存并关闭":"Save & Close","取消":"Cancel",
+  "API Key 管理":"API Key Management","管理员查看 Key 列表（用当前管理 Key）":"Admin: list keys (with current key)",
+  "设置":"Settings","用户信息":"User Info","退出登陆":"Log out","退出登录":"Log out",
+  "个人偏好保存在当前浏览器中，保存后立即生效。":"Preferences are saved in this browser and apply immediately.",
+  "用户名字（昵称）":"Display name (nickname)","语言":"Language","背景颜色":"Background theme",
+  "深色（默认）":"Dark (default)","亮色":"Light","跟随系统":"Follow system",
+  "Thinking / calculator 面板默认展开":"Expand Thinking / calculator panels by default",
+  "清空本浏览器全部会话记录":"Clear all chats stored in this browser","清空":"Clear","保存设置":"Save settings",
+  "用量按当前使用的 API Key 在服务端统计，重启服务后仍保留。":"Usage is tracked on the server per API Key and persists across restarts.",
+  "用户名字":"Username","改名":"Rename","模型调用次数":"Model calls","总 token 消耗":"Total tokens",
+  "总完成任务":"Completed tasks","登录状态":"Status","刷新数据":"Refresh","未设置":"Not set",
+  "当前 Key：":"Current key: ","当前凭证":"Credential","未登录":"Signed out",
+  "默认 · 深度自纠":"Default · Deep self-check","快速回答":"Fast response","新 · 广题型实验版":"New · Wide-topic beta",
+  "模型定位":"Positioning","条件抽取 F1":"Condition F1","条件计数准确率":"Count accuracy",
+  "表达式准确率":"Expr accuracy","二轮纠错成功":"Round-2 fixes","确认准确率":"Confirm acc",
+  "相遇/追及(4题)":"Meet/chase (4)","水管/多阶段(4题)":"Pipes (4)",
+  "模型参数：95M（":"Params: 95M (","模型参数：30M（":"Params: 30M (","运行内存 ~420–470 MB":"RAM ~420–470 MB",
+  "运行内存 ~140 MB":"RAM ~140 MB","最大上下文 512 tokens":"Max context 512 tokens","权重 173 MB":"Weights 173 MB","权重 173.6 MB":"Weights 173.6 MB","权重 70 MB":"Weights 70 MB",
+  "Benchmark · 留出测试集 24 题（未见模板）":"Benchmark · 24 held-out problems (unseen templates)",
+  "Benchmark · 留出测试集 24 题（可变条件数 + 单位锚点新题型）":"Benchmark · 24 held-out problems (variable condition counts + unit-anchored)",
+  "Benchmark · 广题型留出 dev 小样本（18 题，真实实测）":"Benchmark · Wide-topic held-out dev sample (18 problems, measured)",
+  "复杂应用题与多步条件推理首选；内置计算器校验与二轮自我纠错，准确率优先，内存占用较高。":"Best for complex word problems and multi-step condition reasoning; built-in calculator verification and two-round self-correction, higher RAM use.",
+  "快速回答、轻量省内存（体积约为 95M 的三分之一）；适合日常算术、条件提取与单位换算题，资源敏感场景优先。":"Lightweight and low-memory (~1/3 the size of 95M); great for daily arithmetic, condition extraction and unit conversion.",
+  "在 v2.1-Pro 基础上专项训练相遇、追及、多小问与水管分率题型：相遇/追及条件抽取明显增强（同池两轮正确率 25% vs v2.1 的 8.3%），但简单价格应用题与水管多阶段题仍不稳定。日常通用题建议先用 v2.1-Pro，新题型可切换本模型对比。":"Trained on top of v2.1-Pro for meet/chase, multi-part and pipe-rate problems: stronger meet/chase extraction (25% vs 8.3% on the same 12-problem pool), but simple price and multi-stage pipe problems remain unstable. Prefer v2.1-Pro for general use.",
+  "关闭":"Close","停止":"Stop","＋ 新建会话":"+ New Chat","生成我的 Key":"Generate my key",
+  "当前凭证：未设置":"Credential: none",
+  "可以生成一个新 Key（":"You can generate a new key (",
+  "），或粘贴已有 Key。Key 仅保存在本浏览器 localStorage。":"), or paste an existing key. Stored in this browser's localStorage.",
+  "）· 最大上下文 512 tokens · 权重 173 MB · 运行内存 ~420–470 MB":") · Max context 512 tokens · Weights 173 MB · RAM ~420–470 MB",
+  "）· 最大上下文 512 tokens · 权重 173.6 MB · 运行内存 ~420–470 MB":") · Max context 512 tokens · Weights 173.6 MB · RAM ~420–470 MB",
+  "）· 最大上下文 512 tokens · 权重 70 MB · 运行内存 ~140 MB":") · Max context 512 tokens · Weights 70 MB · RAM ~140 MB"
+};
+const I18N_PH={
+  "输入数学问题（建议带数字条件的中文或英文应用题，或直接输入算式）…":"Enter a math problem (CN or EN word problem, or a plain expression)…",
+  "粘贴 Key 或点击生成":"Paste a key or click Generate",
+  "输入你的名字":"Enter your name"
+};
+const TEXT_ORIG=new WeakMap(), PH_ORIG=new WeakMap();
+function getLang(){return localStorage.getItem("eea_lang")||"zh";}
+function T(zh,en){return getLang()==="en"?en:zh;}
+function resolveTheme(pref){
+  pref=pref||localStorage.getItem("eea_theme")||"dark";
+  if(pref==="auto") return window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";
+  return pref==="light"?"light":"dark";
+}
+function applyTheme(pref){
+  localStorage.setItem("eea_theme",pref||"dark");
+  const t=resolveTheme(pref);
+  document.documentElement.dataset.theme=t;
+  document.documentElement.style.colorScheme=t;
+}
+try{window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{if((localStorage.getItem("eea_theme")||"dark")==="auto")applyTheme("auto");});}catch(e){}
+
+function applyLang(){
+  const lang=getLang();
+  document.documentElement.lang=lang==="en"?"en":"zh-CN";
+  const roots=["aside","header",".composer","#keyModal","#settingsModal","#userInfoModal","#accountMenu","#modelInfoModal"].map(s=>document.querySelector(s)).filter(Boolean);
+  const skipSel="#sessList, #modelBadge, #sideAccName, #sideAvatar, #uiCalls, #uiTokens, #uiTasks, #uiStatus, #uiKeyLine, #adminKeys";
+  for(const root of roots){
+    const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{acceptNode:n=>{
+      if(n.parentElement && n.parentElement.closest(skipSel)) return NodeFilter.FILTER_REJECT;
+      return n.nodeValue && n.nodeValue.trim()?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT;
+    }});
+    const nodes=[]; let cur; while((cur=walker.nextNode())) nodes.push(cur);
+    for(const node of nodes){
+      let rec=TEXT_ORIG.get(node);
+      if(!rec || node.nodeValue!==rec.last){rec={src:node.nodeValue,last:node.nodeValue};TEXT_ORIG.set(node,rec);}
+      let out=rec.src;
+      if(lang==="en"){
+        const tr=rec.src.trim(), en=I18N_ZH[tr];
+        if(en) out=rec.src.replace(tr,en);
+      }
+      node.nodeValue=out; rec.last=out;
+    }
+    const inputs=root.querySelectorAll("input[placeholder], textarea[placeholder]");
+    inputs.forEach(el=>{
+      const cur=el.getAttribute("placeholder")||"";
+      if(!PH_ORIG.has(el)) PH_ORIG.set(el,cur);
+      const orig=PH_ORIG.get(el);
+      el.setAttribute("placeholder",lang==="en"?(I18N_PH[orig]||orig):orig);
+    });
+  }
+  if($("messages").querySelector(".hero")) renderHero();
+  refreshAccountUI();
 }
 
 (function initAccountUI(){
@@ -1776,7 +1943,31 @@ async function refreshUserStats(){
   document.addEventListener("keydown",e=>{if(e.key==="Escape")closeAccountMenu();});
   window.addEventListener("resize",closeAccountMenu);
 
-  $("amSettings").onclick=()=>{closeAccountMenu();$("setUsername").value=getUserName()==="未登录"?"":getUserName();$("setThinkOpen").checked=thinkOpenPref();$("settingsModal").classList.add("show");};
+  function openSettingsModal(){
+    closeAccountMenu();
+    const un=getUserName();
+    $("setUsername").value=un===T("未登录","Signed out")?localStorage.getItem("eea_username")||"":un;
+    $("setThinkOpen").checked=thinkOpenPref();
+    $("setLang").value=getLang();
+    $("setTheme").value=localStorage.getItem("eea_theme")||"dark";
+    $("settingsModal").classList.add("show");
+  }
+  function closeSettingsModal(revert){
+    if(revert){
+      applyTheme($("setTheme").dataset.init||"dark");
+      const lang0=$("setLang").dataset.init||"zh";
+      localStorage.setItem("eea_lang",lang0);
+      applyLang();
+    }
+    $("settingsModal").classList.remove("show");
+  }
+  $("amSettings").onclick=()=>{
+    $("setTheme").dataset.init=localStorage.getItem("eea_theme")||"dark";
+    $("setLang").dataset.init=getLang();
+    openSettingsModal();
+  };
+  $("setTheme").onchange=()=>applyTheme($("setTheme").value);
+  $("setLang").onchange=()=>{localStorage.setItem("eea_lang",$("setLang").value);applyLang();};
   $("amApiKey").onclick=()=>{closeAccountMenu();openKey();};
   $("amUserInfo").onclick=()=>{closeAccountMenu();openUserInfo();};
   $("amLogout").onclick=()=>{
@@ -1784,19 +1975,21 @@ async function refreshUserStats(){
     localStorage.removeItem("eea_key"); localStorage.removeItem("eea_username");
     refreshKeyShort(); refreshAccountUI();
     openKey();
-    $("keyInput").value=""; $("keyNote").textContent="已退出当前账户。请重新输入或生成一个 API Key 后继续使用。";
+    $("keyInput").value=""; $("keyNote").textContent=T("已退出当前账户。请重新输入或生成一个 API Key 后继续使用。","Signed out. Please enter or generate an API Key to continue.");
   };
 
-  $("closeSettingsBtn").onclick=()=>$("settingsModal").classList.remove("show");
-  $("settingsModal").onclick=e=>{if(e.target===$("settingsModal"))$("settingsModal").classList.remove("show");};
+  $("closeSettingsBtn").onclick=()=>closeSettingsModal(true);
+  $("settingsModal").onclick=e=>{if(e.target===$("settingsModal"))closeSettingsModal(true);};
   $("saveSettingsBtn").onclick=()=>{
     const v=$("setUsername").value.trim();
     if(v)localStorage.setItem("eea_username",v); else localStorage.removeItem("eea_username");
     localStorage.setItem("eea_think_open",$("setThinkOpen").checked?"1":"0");
-    refreshAccountUI(); $("settingsModal").classList.remove("show");
+    localStorage.setItem("eea_lang",$("setLang").value);
+    applyTheme($("setTheme").value);
+    applyLang(); refreshAccountUI(); $("settingsModal").classList.remove("show");
   };
   $("clearSessBtn").onclick=()=>{
-    if(confirm("确定清空本浏览器保存的全部会话记录吗？此操作不可恢复。")){
+    if(confirm(T("确定清空本浏览器保存的全部会话记录吗？此操作不可恢复。","Clear all chat history stored in this browser? This cannot be undone."))){
       history=[]; activeId=null; saveSessions(); renderSess(); renderChat();
     }
   };
@@ -1811,6 +2004,8 @@ async function refreshUserStats(){
   };
 })();
 
+applyTheme(localStorage.getItem("eea_theme")||"dark");
+applyLang();
 refreshKeyShort(); refreshAccountUI(); renderSess(); renderChat(); loadModels();
 </script></body></html>"""
 
