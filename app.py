@@ -1683,6 +1683,7 @@ html[data-theme="light"] .klist{color:#475467}
     <input id="setUsername" type="text" placeholder="输入你的名字" maxlength="24">
     <label style="font-size:12px;color:var(--muted);display:block;margin-top:4px">语言</label>
     <select id="setLang" style="width:100%;margin-bottom:10px">
+      <option value="auto">跟随系统</option>
       <option value="zh">简体中文</option>
       <option value="en">English</option>
     </select>
@@ -2238,8 +2239,16 @@ const I18N_PH={
   "输入你的名字":"Enter your name"
 };
 const TEXT_ORIG=new WeakMap(), PH_ORIG=new WeakMap();
-function getLang(){return localStorage.getItem("eea_lang")||"zh";}
+function systemLang(){
+  try{
+    const l=(navigator.languages&&navigator.languages[0])||navigator.language||"zh";
+    return /^zh\b/i.test(l)||/^zh/i.test(l)?"zh":"en";
+  }catch(e){return "zh";}
+}
+function getLangPref(){return localStorage.getItem("eea_lang")||"auto";}
+function getLang(){const p=getLangPref();return p==="auto"?systemLang():p;}
 function T(zh,en){return getLang()==="en"?en:zh;}
+try{window.addEventListener("languagechange",()=>{if(getLangPref()==="auto")applyLang();});}catch(e){}
 function resolveTheme(pref){
   pref=pref||localStorage.getItem("eea_theme")||"dark";
   if(pref==="auto") return window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";
@@ -2298,14 +2307,14 @@ function applyLang(){
     const un=getUserName();
     $("setUsername").value=un===T("未登录","Signed out")?localStorage.getItem("eea_username")||"":un;
     $("setThinkOpen").checked=thinkOpenPref();
-    $("setLang").value=getLang();
+    $("setLang").value=getLangPref();
     $("setTheme").value=localStorage.getItem("eea_theme")||"dark";
     $("settingsModal").classList.add("show");
   }
   function closeSettingsModal(revert){
     if(revert){
       applyTheme($("setTheme").dataset.init||"dark");
-      const lang0=$("setLang").dataset.init||"zh";
+      const lang0=$("setLang").dataset.init||"auto";
       localStorage.setItem("eea_lang",lang0);
       applyLang();
     }
@@ -2313,7 +2322,7 @@ function applyLang(){
   }
   $("amSettings").onclick=()=>{
     $("setTheme").dataset.init=localStorage.getItem("eea_theme")||"dark";
-    $("setLang").dataset.init=getLang();
+    $("setLang").dataset.init=getLangPref();
     openSettingsModal();
   };
   $("setTheme").onchange=()=>applyTheme($("setTheme").value);
