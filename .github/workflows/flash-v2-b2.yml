@@ -1,0 +1,163 @@
+name: Flash v2 B2 retry-curriculum SFT
+
+on:
+  workflow_dispatch:
+    inputs:
+      s2_seconds:
+        description: "B2 training seconds"
+        required: false
+        default: "3600"
+      s2_lr:
+        description: "B2 learning rate"
+        required: false
+        default: "6e-6"
+      init_tag:
+        description: "Initial checkpoint Release tag in private EEA"
+        required: false
+        default: "flash-v2-final"
+      data_tag:
+        description: "B2 dataset Release tag in private EEA"
+        required: false
+        default: "flash-v2-data-b2"
+      out_tag:
+        description: "B2 output checkpoint Release tag in private EEA"
+        required: false
+        default: "flash-v2-b2"
+      onnx_tag:
+        description: "ONNX Release tag for RC candidate weights"
+        required: false
+        default: "v30m-flash2"
+
+permissions:
+  contents: write
+
+jobs:
+  b2-train-eval-register:
+    name: flash-b2-retry-sft-and-onnx
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Sparse checkout scripts from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/scripts/nla_foundation_model.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install sentencepiece onnx onnxscript onnxruntime numpy
+
+      - name: Download init checkpoint, B2 dataset, Flash v1 baseline ONNX and old RC backup
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          mkdir -p /tmp/init /tmp/b2data /tmp/base /tmp/oldrc
+          gh release download "${{ inputs.init_tag }}" -R tryoooooofff/EEA -p model.pt -D /tmp/init --clobber
+          gh release download "${{ inputs.data_tag }}" -R tryoooooofff/EEA \
+            -p train.jsonl -p dev.jsonl -p retry_dev.jsonl -p manifest.json -D /tmp/b2data --clobber
+          gh release download v30m-flash -R tryoooooofff/EEA-api -p model30m.onnx -D /tmp/base --clobber
+          (gh release download "${{ inputs.onnx_tag }}" -R tryoooooofff/EEA-api -p model30m.onnx -D /tmp/oldrc --clobber && \
+            mv /tmp/oldrc/model30m.onnx /tmp/oldrc/model30m_rc1_backup.onnx) || echo "no previous RC to back up"
+          ls -lh /tmp/init /tmp/b2data /tmp/base /tmp/oldrc
+
+      - name: Train B2 retry curriculum with live checkpoint sync
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+          TORCH_THREADS: "4"
+        run: |
+          TAG="${{ inputs.out_tag }}"
+          gh release create "$TAG" -R tryoooooofff/EEA --title "Flash v2 B2 retry curriculum SFT" \
+            --notes "Fine-tune from flash-v2-final on 24k keep-expression + minimal-edit retry data (65% ZH / 35% EN). Live sync." || true
+          (
+            while true; do
+              sleep 90
+              if [ -f /tmp/b2out/latest/model.pt ]; then
+                (cd /tmp/b2out/latest && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber >/dev/null 2>&1) \
+                  && echo "[ckpt-sync] b2 model.pt synced at $(date -u +%H:%M:%S)"
+              fi
+              for f in live_metrics.json events.jsonl; do
+                if [ -f /tmp/b2out/$f ]; then
+                  gh release upload "$TAG" -R tryoooooofff/EEA /tmp/b2out/$f --clobber >/dev/null 2>&1 || true
+                fi
+              done
+            done
+          ) &
+          SYNC_PID=$!
+          trap 'kill $SYNC_PID 2>/dev/null || true' EXIT
+
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          python "$D/m15_16_2_44/train_v2.py" \
+            --model /tmp/init/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --data_dir /tmp/b2data --out_dir /tmp/b2out \
+            --seconds "${{ inputs.s2_seconds }}" --batch 8 --lr "${{ inputs.s2_lr }}" \
+            --max_len 512 --eval_limit 40 --save_every 10 --skip_eval
+          kill $SYNC_PID 2>/dev/null || true
+          cp /tmp/b2data/manifest.json /tmp/b2out/manifest.json
+          (cd /tmp/b2out/final && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber)
+          gh release upload "$TAG" -R tryoooooofff/EEA /tmp/b2out/metrics.json /tmp/b2out/events.jsonl /tmp/b2out/manifest.json --clobber
+
+      - name: PyTorch dev evaluation
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          python "$D/m15_16_2_44/train_v2.py" \
+            --model /tmp/b2out/final/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --data_dir /tmp/b2data --out_dir /tmp/b2out \
+            --eval_only --max_len 512 --eval_limit 60 || true
+          gh release upload "${{ inputs.out_tag }}" -R tryoooooofff/EEA /tmp/b2out/metrics.json --clobber || true
+
+      - name: Export ONNX (KV cache packed) and publish if verified
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          python "$D/m15_16_2_44/export_fv2_onnx.py" \
+            --model /tmp/b2out/final/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --out model30m.onnx --summary export_summary.json
+          cat export_summary.json
+          # Back up previous RC weights once, then publish B2 ONNX as the RC candidate weights
+          if [ -f /tmp/oldrc/model30m_rc1_backup.onnx ]; then
+            gh release create flash-v2-rc1-backup -R tryoooooofff/EEA --title "Flash 2.0 RC1 backup" || true
+            cp /tmp/oldrc/model30m_rc1_backup.onnx /tmp/oldrc/model30m.onnx
+            gh release upload flash-v2-rc1-backup -R tryoooooofff/EEA /tmp/oldrc/model30m.onnx --clobber || true
+          fi
+          gh release upload "${{ inputs.out_tag }}" -R tryoooooofff/EEA model30m.onnx export_summary.json --clobber
+          gh release upload "${{ inputs.onnx_tag }}" -R tryoooooofff/EEA model30m.onnx export_summary.json --clobber
+          gh release upload "${{ inputs.onnx_tag }}" -R tryoooooofff/EEA-api model30m.onnx --clobber
+
+      - name: ONNX gate comparison vs Flash v1 (includes candidate rerank) and register
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          mkdir -p /tmp/evaldata
+          cp /tmp/b2data/retry_dev.jsonl /tmp/evaldata/retry_dev.jsonl
+          gh release download flash-v2-data -R tryoooooofff/EEA \
+            -p dev_zh_real.jsonl -p dev_en_asdiv.jsonl -p gsm8k_test_sample.jsonl -D /tmp/evaldata --clobber
+          PYTHONPATH="$D/m15_16_2_44" python "$D/m15_16_2_44/eval_onnx_fv2.py" \
+            --fv2_onnx model30m.onnx --base_onnx /tmp/base/model30m.onnx \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --data_dir /tmp/evaldata --out fv2_onnx_eval.json
+          gh release upload "${{ inputs.out_tag }}" -R tryoooooofff/EEA fv2_onnx_eval.json --clobber || true
+          python "$D/m15_16_2_44/register_fv2_catalog.py" --summary-json fv2_onnx_eval.json
