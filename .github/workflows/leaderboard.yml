@@ -1,0 +1,87 @@
+name: Standardized leaderboard evaluation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  eval:
+    name: leaderboard-${{ matrix.model_id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - model_id: 95m-v2
+            onnx_tag: v95m-v2
+            ctx_len: 640
+            max_new: 128
+          - model_id: 95m-s4
+            onnx_tag: v95m-s4
+            ctx_len: 512
+            max_new: 128
+          - model_id: 30m-flash2
+            onnx_tag: v30m-flash2
+            ctx_len: 512
+            max_new: 160
+    steps:
+      - name: Sparse checkout eval scripts from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install onnxruntime numpy sentencepiece
+
+      - name: Download model ONNX and fixed benchmark bundle
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          mkdir -p /tmp/lb /tmp/evaldata
+          gh release download "${{ matrix.onnx_tag }}" -R tryoooooofff/EEA-api -p model*.onnx -D /tmp/lb --clobber
+          ls -lh /tmp/lb
+          gh release download flash-v2-data -R tryoooooofff/EEA \
+            -p dev_zh_real.jsonl -p dev_en_asdiv.jsonl -p gsm8k_test_sample.jsonl -D /tmp/evaldata --clobber
+          gh release download flash-v2-data-b2 -R tryoooooofff/EEA -p retry_dev.jsonl -D /tmp/evaldata --clobber
+          # tokenizer from private EEA tree
+          python - <<'PY'
+          import base64, json, subprocess
+          tok = subprocess.check_output(["gh","api","repos/tryoooooofff/EEA/git/trees/main?recursive=1"], text=True)
+          tree = json.loads(tok)["tree"]
+          hit = [t for t in tree if t["path"].endswith("nla_bilingual_spm32k.model")][0]
+          blob = json.loads(subprocess.check_output(["gh","api",f"repos/tryoooooofff/EEA/git/blobs/{hit['sha']}"], text=True))
+          open("/tmp/nla_spm32k.model","wb").write(base64.b64decode(blob["content"]))
+          print("tokenizer ready")
+          PY
+
+      - name: Run standardized 96-item benchmark
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44"
+          ONNX_FILE=$(ls /tmp/lb/*.onnx | head -1)
+          PYTHONPATH="$D" python "$D/eval_leaderboard.py" \
+            --onnx "$ONNX_FILE" --spm /tmp/nla_spm32k.model --data_dir /tmp/evaldata \
+            --ctx_len ${{ matrix.ctx_len }} --max_new ${{ matrix.max_new }} \
+            --model_id "${{ matrix.model_id }}" --out "leaderboard_${{ matrix.model_id }}.json"
+          cat "leaderboard_${{ matrix.model_id }}.json"
+          gh release create leaderboard -R tryoooooofff/EEA --title "Standardized leaderboard" || true
+          gh release upload leaderboard -R tryoooooofff/EEA "leaderboard_${{ matrix.model_id }}.json" --clobber
