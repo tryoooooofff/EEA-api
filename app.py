@@ -1009,6 +1009,16 @@ def _compact_r1_for_round2(v: dict):
     return compact_r1_for_round2(v)
 
 
+def _answer_complete(txt, pa):
+    """True when an Answer line is finished (newline after it, or complete number with no trailing newline)."""
+    if pa == -1:
+        return False
+    tail = txt[pa + 8:]
+    if "\n" in tail:
+        return True
+    return bool(re.search(r"Answer:\s*-?\d+(?:\.\d+)?\s*$", txt[pa:])) and len(tail) >= 8
+
+
 def _is_looping(prev_text: str, gen_count: int) -> bool:
     if gen_count < 24 or gen_count % 4 != 0:
         return False
@@ -1076,7 +1086,7 @@ def generate_text(prompt: str, on_piece=None, sess=None, sp=None, max_new=None, 
             if piece and on_piece is not None:
                 on_piece(piece)
             pa = prev_text.rfind("\nAnswer:")
-            if pa != -1 and "\n" in prev_text[pa + 8:]:
+            if _answer_complete(prev_text, pa):
                 break
             st = prev_text.lstrip()
             if st.lower().startswith("confirm") and "\n" in st:
@@ -1121,7 +1131,7 @@ def generate_text(prompt: str, on_piece=None, sess=None, sp=None, max_new=None, 
             if piece and on_piece is not None:
                 on_piece(piece)
             pa = prev_text.rfind("\nAnswer:")
-            if pa != -1 and "\n" in prev_text[pa + 8:]:
+            if _answer_complete(prev_text, pa):
                 break
             st = prev_text.lstrip()
             if st.lower().startswith("confirm") and "\n" in st:
@@ -1148,7 +1158,7 @@ def generate_text(prompt: str, on_piece=None, sess=None, sp=None, max_new=None, 
         if piece and on_piece is not None:
             on_piece(piece)
         pa = prev_text.rfind("\nAnswer:")
-        if pa != -1 and "\n" in prev_text[pa + 8:]:
+        if _answer_complete(prev_text, pa):
             break
         st = prev_text.lstrip()
         if st.lower().startswith("confirm") and "\n" in st:
@@ -1534,6 +1544,11 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
 .mbar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#3f6bff,#7c5cff)}
 .mcard-pos{font-size:12px;line-height:1.6;color:#a9b9d6;border-top:1px solid #1d2a44;padding-top:9px}
 .mcard-pos b{color:#9bb8ff;margin-right:4px}
+.mcard-iq{display:flex;align-items:baseline;gap:8px;background:rgba(79,124,255,.10);border:1px solid rgba(79,124,255,.28);border-radius:10px;padding:8px 10px;margin-bottom:10px}
+.mcard-iq span{font-size:11px;color:#9bb8ff}
+.mcard-iq b{font-size:22px;font-weight:800;color:#e8f1ff;line-height:1;font-variant-numeric:tabular-nums}
+.mcard-iq em{font-style:normal;font-size:10.5px;color:var(--muted);margin-left:auto}
+.mi-note{font-size:11.5px;color:var(--muted);line-height:1.6;margin:-2px 0 12px}
 .modal h3{margin:0 0 8px;font-size:16px}
 .modal p{font-size:12.5px;color:var(--muted);margin:0 0 14px;line-height:1.6}
 .modal input{width:100%;margin-bottom:10px}
@@ -1603,6 +1618,9 @@ html[data-theme="light"] .mrow>b{color:#1f2937}
 html[data-theme="light"] .mbar{background:#e5ebf5}
 html[data-theme="light"] .mcard-pos{color:#475467;border-top-color:#e2e8f2}
 html[data-theme="light"] .mcard-pos b{color:#2f5bff}
+html[data-theme="light"] .mcard-iq{background:rgba(47,91,255,.07);border-color:rgba(47,91,255,.22)}
+html[data-theme="light"] .mcard-iq span{color:#2f5bff}
+html[data-theme="light"] .mcard-iq b{color:#1a2333}
 html[data-theme="light"] .klist{color:#475467}
 </style></head><body>
 <aside>
@@ -2214,6 +2232,10 @@ const I18N_ZH={
   "总完成任务":"Completed tasks","登录状态":"Status","刷新数据":"Refresh","未设置":"Not set",
   "当前 Key：":"Current key: ","当前凭证":"Credential","未登录":"Signed out",
   "默认 · 深度自纠":"Default · Deep self-check","快速回答":"Fast response","新 · 广题型实验版":"New · Wide-topic beta",
+  "总智商指数":"Overall IQ index","5 项均分":"Mean of 5 items","固定测评榜单":"Fixed benchmark",
+  "中文真题":"Chinese held-out","英文留出":"English held-out","GSM8K test":"GSM8K test",
+  "工具失败重试":"Tool-failure retry","Confirm 保持率":"Confirm keep rate",
+  "固定榜单 · 同题同管线留出 96 题（中文真题 20 · 英文留出 20 · GSM8K 20 · 工具失败重试 24 · Confirm 12）；总智商指数 = 每项得分 × 1/5 之和":"Fixed held-out set of 96 items (CN 20 · EN 20 · GSM8K 20 · retry 24 · confirm 12); IQ index = sum of each item score x 1/5",
   "模型定位":"Positioning","条件抽取 F1":"Condition F1","条件计数准确率":"Count accuracy",
   "表达式准确率":"Expr accuracy","二轮纠错成功":"Round-2 fixes","确认准确率":"Confirm acc",
   "相遇/追及(4题)":"Meet/chase (4)","水管/多阶段(4题)":"Pipes (4)",
