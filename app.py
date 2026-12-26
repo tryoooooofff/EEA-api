@@ -338,7 +338,7 @@ def parse_attempt(text):
         if ":" in line:
             k, v = line.split(":", 1)
             k = k.strip()
-            if k in ("Count", "Goal", "Plan", "Expression", "Verify", "Type", "Answer"):
+            if k in ("Fix", "Count", "Goal", "Plan", "Expression", "Verify", "Type", "Answer"):
                 fields[k] = v.strip()
     return fields, conds, n_lines
 
@@ -355,13 +355,23 @@ def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
     expr = fields.get("Expression", "")
     expr_val_frac = None
     expr_value = None
+    calc_kind = None
     if expr:
+        raw_e = expr.strip()
         try:
-            expr_val_frac = safe_calc(expr)
+            expr_val_frac = safe_calc(raw_e)
             expr_value = float(expr_val_frac)
-        except Exception:
+        except Exception as e:
+            msg = str(e).lower()
+            if "division by zero" in msg or isinstance(e, ZeroDivisionError):
+                calc_kind = "div_zero"
+            elif re.search(r"[+\-*/]\s*$", raw_e) or re.search(r"\(\s*\)", raw_e):
+                calc_kind = "missing_operand"
+            else:
+                calc_kind = "expr_syntax"
             issues.append("calc_error")
     else:
+        calc_kind = "missing_operand"
         issues.append("no_expression")
 
     # Symbolic Verify: inverse | <answer>... | rhs  (exact rational substitution)
@@ -512,9 +522,9 @@ def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
         "verdict": verdict, "feedback": feedback, "expr_value": expr_value,
         "issues": issues, "issue": issue, "fields": fields, "conds": conds,
         "missing": missing, "dup_vals": dup_vals, "repeat_vals": repeat_vals,
-        "outside": outside, "not_in_ci": expr_not_from_ci,
         "type_ok": type_ok, "verify_ok": verify_ok, "count_ok": count_ok,
-        "strict_missing": strict_missing,
+        "strict_missing": strict_missing, "calc_kind": calc_kind,
+        "expr_not_from_ci": expr_not_from_ci, "outside": outside,
     }
 
 
@@ -693,51 +703,84 @@ def init():
     print("model loaded:", _loaded_model_id, "inputs:", [i.name for i in _session.get_inputs()], flush=True)
 
 
-def _compact_r1_for_round2(v: dict) -> tuple:
-    """Build a compact Round-2 context from Attempt 1: keep only key fields and actionable errors.
+ERROR_CODES = (
+    "missing_operand", "missing_cond", "halluc_cond", "div_zero",
+    "expr_syntax", "dup_operand", "wrong_op", "verify_eq", "type_int",
+)
 
-    Retains training-format labels (`Assistant-attempt: ...` + `Tool: ...`) so the model stays
-    close to its SFT distribution while cutting ~40-55% of R2 prompt tokens.
-    """
+
+def classify_error(v: dict) -> str:
+    """Map a failed verification dict to one of the 9 closed error codes."""
+    issues = set(v.get("issues", []))
+    if "calc_error" in issues or "no_expression" in issues:
+        ck = v.get("calc_kind") or "expr_syntax"
+        if ck in ("div_zero", "missing_operand"):
+            return ck
+        return "expr_syntax"
+    if "cond_not_in_problem" in issues:
+        return "halluc_cond"
+    if "duplicate_condition_value" in issues:
+        return "dup_operand"
+    if "expr_not_from_conditions" in issues:
+        # Expression uses a number not in Ci: if that number is in the problem, a condition was missed
+        non_dist_vals = [c[1] for c in (v.get("conds") or []) if not c[2]]
+        q_nums = v.get("q_nums_cache")
+        return "missing_cond" if non_dist_vals else "missing_cond"
+    if v.get("missing"):
+        return "missing_cond"
+    if not v.get("count_ok", True):
+        return "missing_cond"
+    if v.get("repeat_vals"):
+        return "dup_operand"
+    if "not_integer" in issues:
+        return "type_int"
+    if "verify_fail" in issues:
+        return "verify_eq"
+    if "answer_mismatch" in issues:
+        return "wrong_op"
+    return "wrong_op"
+
+
+def compact_r1_for_round2(v: dict) -> tuple:
+    """Compact Round-2 context + short actionable Tool feedback (shared with online app.py)."""
     fields = v.get("fields") or {}
     conds = v.get("conds") or []
-    lines = []
-    seen_vals = set()
+    lines, seen_vals = [], set()
     for name, val, ignored in conds:
         if ignored:
             continue
-        key = f"{name}={num_str(val)}"
-        if key in seen_vals:
+        key = f"n{len(lines) + 1}={num_str(val)}"
+        if float(val) in seen_vals:
             continue
-        seen_vals.add(key)
-        lines.append(f"C{len(lines) + 1}: {key}"[:60])
+        seen_vals.add(float(val))
+        lines.append(f"C{len(lines) + 1}: {key}")
         if len(lines) >= 6:
             break
-    if lines:
-        cnt_val = len(lines)
-    else:
-        cnt_val = None
     count_f = fields.get("Count", "")
-    lines.append(f"Count: {count_f if count_f else (cnt_val if cnt_val is not None else '?')}")
+    lines.append(f"Count: {count_f if count_f else (len(lines) if lines else '?')}")
     if fields.get("Goal"):
-        lines.append(f"Goal: {fields['Goal'][:40]}")
+        lines.append(f"Goal: {str(fields['Goal'])[:30]}")
     if fields.get("Expression"):
-        lines.append(f"Expression: {fields['Expression'][:80]}")
+        lines.append(f"Expression: {str(fields['Expression'])[:90]}")
     if fields.get("Answer"):
-        ans_short = re.findall(r"-?\d+(?:\.\d+)?", fields["Answer"])
-        if ans_short:
-            lines.append(f"Answer: {ans_short[0]}")
+        m = re.search(r"-?\d+(?:\.\d+)?", fields["Answer"])
+        if m:
+            lines.append(f"Answer: {m.group(0)}")
     compact_attempt = "\n".join(lines)[:700]
 
-    parts = [f"expr_value={num_str(v['expr_value']) if v.get('expr_value') is not None else 'error'}",
-             "verdict=FAIL"]
+    code = classify_error(v)
+    parts = [f"err={code}", f"expr_value={num_str(v['expr_value']) if v.get('expr_value') is not None else 'error'}", "verdict=FAIL"]
     fixes = []
-    if "calc_error" in v.get("issues", []) or "no_expression" in v.get("issues", []):
-        fixes.append("need_valid_expr")
+    if code == "missing_operand":
+        fixes.append("fill_missing_number_in_expr")
+    elif code == "div_zero":
+        fixes.append("replace_zero_divisor_with_problem_number")
+    elif code == "expr_syntax":
+        fixes.append("rewrite_valid_expression")
     if v.get("outside"):
         fixes.append("outside_C=[" + ",".join(v["outside"][:4]) + "]")
-    if v.get("not_in_ci"):
-        fixes.append("expr_not_in_C=[" + ",".join(v["not_in_ci"][:4]) + "]")
+    if v.get("expr_not_from_ci"):
+        fixes.append("expr_not_in_C=[" + ",".join(v["expr_not_from_ci"][:4]) + "]")
     if v.get("missing"):
         fixes.append("missing=[" + ",".join(v["missing"][:5]) + "]")
     if v.get("dup_vals"):
@@ -746,12 +789,13 @@ def _compact_r1_for_round2(v: dict) -> tuple:
         fixes.append("Count!=C_lines")
     if v.get("verify_ok") is False:
         fixes.append("Verify_eq_wrong")
-    elif v.get("verify_ok") is None and v.get("fields", {}).get("Verify"):
-        fixes.append("Verify_bad_format")
     if fixes:
-        parts.append("fix=" + "; ".join(fixes)[:220])
-    short_tool = "Tool: " + "; ".join(parts)
-    return compact_attempt, short_tool
+        parts.append("fix=" + "; ".join(fixes)[:200])
+    return compact_attempt, "Tool: " + "; ".join(parts)
+
+
+def _compact_r1_for_round2(v: dict):
+    return compact_r1_for_round2(v)
 
 
 def _is_looping(prev_text: str, gen_count: int) -> bool:
@@ -785,12 +829,60 @@ def generate_text(prompt: str, on_piece=None, sess=None, sp=None, max_new=None, 
         head_n = int(max_prompt * 0.7)
         tail_n = max_prompt - head_n
         prompt_ids = prompt_ids[:head_n] + prompt_ids[-tail_n:]
-    ids = [BOS_ID] + prompt_ids
-    input_name = sess.get_inputs()[0].name
-    limit = min(max_new, max(1, ctx_len - len(ids)))
+    sess_inputs = sess.get_inputs()
+    input_name = sess_inputs[0].name
+    input_names = {i.name for i in sess_inputs}
     prev_text = ""
     gen_ids = []
     gen_count = 0
+
+    if "past_k_0" in input_names:
+        # KV-cache ONNX fast path: prefill full prompt once, then decode 1 token per step.
+        past_specs = {i.name: i for i in sess_inputs}
+        n_layers = sum(1 for n in input_names if n.startswith("past_k_"))
+        k0_shape = past_specs["past_k_0"].shape
+        nh = int(k0_shape[1]) if isinstance(k0_shape[1], int) else 6
+        hd = int(k0_shape[3]) if isinstance(k0_shape[3], int) else 64
+        past = {}
+        for i in range(n_layers):
+            past[f"past_k_{i}"] = np.zeros((1, nh, 0, hd), dtype=np.float32)
+            past[f"past_v_{i}"] = np.zeros((1, nh, 0, hd), dtype=np.float32)
+        cur_in = np.array([[BOS_ID] + prompt_ids], dtype=np.int64)
+        sp_pos = np.array([0], dtype=np.int64)
+        cur_len = len(prompt_ids) + 1
+        limit = min(max_new, max(1, ctx_len - cur_len - 1))
+        for _ in range(limit):
+            outs = sess.run(None, {"input_ids": cur_in, "start_pos": sp_pos, **past})
+            logits = outs[0]
+            best = int(np.argmax(logits[0, -1, :]))
+            for j in range(n_layers):
+                past[f"past_k_{j}"] = outs[1 + 2 * j]
+                past[f"past_v_{j}"] = outs[2 + 2 * j]
+            del outs, logits
+            if best == EOS_ID:
+                break
+            gen_ids.append(best)
+            gen_count += 1
+            cur_in = np.array([[best]], dtype=np.int64)
+            sp_pos = np.array([cur_len], dtype=np.int64)
+            cur_len += 1
+            cur = sp.decode_ids(gen_ids)
+            piece = cur[len(prev_text):]
+            prev_text = cur
+            if piece and on_piece is not None:
+                on_piece(piece)
+            pa = prev_text.rfind("\nAnswer:")
+            if pa != -1 and "\n" in prev_text[pa + 8:]:
+                break
+            st = prev_text.lstrip()
+            if st.lower().startswith("confirm") and "\n" in st:
+                break
+            if _is_looping(prev_text, gen_count):
+                break
+        return prev_text.strip(), prompt_ids, gen_count
+
+    ids = [BOS_ID] + prompt_ids
+    limit = min(max_new, max(1, ctx_len - len(ids)))
     for _ in range(limit):
         arr = np.array([ids], dtype=np.int64)
         logits = sess.run(None, {input_name: arr})[0]
@@ -858,7 +950,9 @@ def run_inference(question: str, mode: str = "v2", emit=None):
     sess, sp = _session, _sp
     cur_mid = _loaded_model_id or _active_model_id
     mcfg = catalog().get(cur_mid, {})
-    m_max_new = min(int(mcfg.get("max_new_tokens", MAX_NEW_TOKENS)), MAX_NEW_TOKENS_CAP)
+    is_small = "30m" in str(cur_mid) or mcfg.get("file", "").startswith("model30m")
+    m_cap = 176 if is_small else MAX_NEW_TOKENS_CAP
+    m_max_new = min(int(mcfg.get("max_new_tokens", MAX_NEW_TOKENS)), m_cap)
     m_ctx = min(int(mcfg.get("ctx_len", CTX_LEN)), CTX_LEN)
     profile = mcfg.get("profile", "v2")
 
