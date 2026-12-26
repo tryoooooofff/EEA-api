@@ -808,9 +808,12 @@ def run_inference(question: str, mode: str = "v2", emit=None):
     t0 = time.time()
     tot_prompt_tok, tot_gen_tok = 0, 0
 
+    m_label = re.sub(r"\s*\(\d+M\)\s*$", "", str(mcfg.get("label") or cur_mid))
+
     def usage_dict():
         ms = int((time.time() - t0) * 1000)
         return {"promptTokens": tot_prompt_tok, "generatedTokens": tot_gen_tok, "model": cur_mid,
+                "model_label": m_label,
                 "elapsedMs": ms, "tokensPerSec": round(tot_gen_tok / max(ms / 1000, 1e-6), 2), "mode": mode}
 
     # Pure arithmetic fast-path (calculator only, no model call)
@@ -1428,7 +1431,8 @@ function addAssistantCard(){
     st.fw.innerHTML=`<div class="final-label"><span>FINAL ANSWER</span>${badges}</div><div class="final${failed?" failed":""}">${main}${extra}</div>`;
     if(ev.usage){
       st.meta.style.display="block";
-      st.meta.textContent=`总用时 ${fmtDur(ev.usage.elapsedMs)} · prompt ${ev.usage.promptTokens} tok · 生成 ${ev.usage.generatedTokens} tok · ${ev.usage.tokensPerSec||"?"} tok/s · ${ev.rounds||1} 轮`;
+      const mName=ev.usage.model_label||ev.usage.model||"";
+      st.meta.textContent=`总用时 ${fmtDur(ev.usage.elapsedMs)} · prompt ${ev.usage.promptTokens} tok · 生成 ${ev.usage.generatedTokens} tok · ${ev.usage.tokensPerSec||"?"} tok/s · ${ev.rounds||1} 轮${mName?" · "+mName:""}`;
     }
   }
 
