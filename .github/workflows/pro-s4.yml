@@ -1,0 +1,237 @@
+name: pro-s4
+run-name: pro-s4-public-run
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: Init checkpoint release tag on private EEA
+        default: "posttrain-95m-s3"
+      target_tag:
+        description: Release tag for S4 checkpoint on private EEA
+        default: "posttrain-95m-s4"
+      onnx_tag:
+        description: Release tag for S4 int8 ONNX
+        default: "v95m-s4"
+      train_seconds:
+        description: Training loop seconds budget
+        default: "7200"
+      n_train:
+        description: Training rows
+        default: "8000"
+      n_dev:
+        description: Dev rows
+        default: "480"
+      lr:
+        description: Learning rate
+        default: "2e-6"
+      max_len:
+        description: Max sequence length (tokens)
+        default: "640"
+      eval_limit:
+        description: PyTorch dev eval rows (after weights saved)
+        default: "18"
+      onnx_eval_n:
+        description: ONNX pipeline eval rows per model
+        default: "12"
+
+permissions:
+  contents: write
+
+jobs:
+  train-s4:
+    name: train-pro-s4-public
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Sparse checkout from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/scripts/nla_foundation_model.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_41/gen_v2_data.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_43/verify.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_43/gen_s4_data.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_43/train_v2.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_43/eval_v2.py
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+          cd .. && ls src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_43/
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install sentencepiece
+
+      - name: Download init checkpoint from private EEA release
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          mkdir -p /tmp/init
+          gh release download "${{ inputs.source_tag }}" -R tryoooooofff/EEA -p model.pt -D /tmp/init --clobber
+          ls -lh /tmp/init && nproc && free -h
+
+      - name: Generate S4 dataset
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          PYTHONPATH="$D/m15_16_2_43" python "$D/m15_16_2_43/gen_s4_data.py" --stage s4 --out_dir /tmp/s4data \
+            --n_train "${{ inputs.n_train }}" --n_dev "${{ inputs.n_dev }}" --seed 20261226 \
+            --v2_dir "$D/m15_16_2_41"
+
+      - name: Train S4 with live Release checkpoint sync
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+          TORCH_THREADS: "4"
+        run: |
+          TAG="${{ inputs.target_tag }}"
+          gh release create "$TAG" -R tryoooooofff/EEA --title "Pro S4 broad multi-step math (95M)" \
+            --notes "S4 post-train from ${{ inputs.source_tag }} on public Actions runner. model.pt on this release is updated live every ~2-3 minutes during training." || true
+
+          (
+            while true; do
+              sleep 90
+              if [ -f /tmp/s4out/latest/model.pt ]; then
+                (cd /tmp/s4out/latest && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber >/dev/null 2>&1) \
+                  && echo "[ckpt-sync] model.pt synced at $(date -u +%H:%M:%S)"
+              fi
+              for f in live_metrics.json events.jsonl; do
+                if [ -f /tmp/s4out/$f ]; then
+                  gh release upload "$TAG" -R tryoooooofff/EEA /tmp/s4out/$f --clobber >/dev/null 2>&1 || true
+                fi
+              done
+            done
+          ) &
+          SYNC_PID=$!
+          trap 'kill $SYNC_PID 2>/dev/null || true' EXIT
+
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          python "$D/m15_16_2_43/train_v2.py" \
+            --model /tmp/init/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --data_dir /tmp/s4data --out_dir /tmp/s4out \
+            --seconds "${{ inputs.train_seconds }}" --batch 8 --lr "${{ inputs.lr }}" \
+            --max_len "${{ inputs.max_len }}" --eval_limit "${{ inputs.eval_limit }}" \
+            --save_every 10 --skip_eval
+
+          kill $SYNC_PID 2>/dev/null || true
+          cp /tmp/s4data/manifest.json /tmp/s4out/manifest.json
+          cp /tmp/s4data/dev.jsonl /tmp/s4out/dev.jsonl
+          (cd /tmp/s4out/final && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber)
+          gh release upload "$TAG" -R tryoooooofff/EEA \
+            /tmp/s4out/metrics.json /tmp/s4out/events.jsonl /tmp/s4out/manifest.json /tmp/s4out/dev.jsonl --clobber
+          gh release view "$TAG" -R tryoooooofff/EEA --json assets --jq '.assets[] | [.name,.size] | @tsv'
+
+      - name: Run PyTorch held-out dev evaluation (weights already safe on Release)
+        continue-on-error: true
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          python "$D/m15_16_2_43/train_v2.py" \
+            --model /tmp/s4out/final/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --data_dir /tmp/s4data --out_dir /tmp/s4out \
+            --max_len "${{ inputs.max_len }}" --eval_limit "${{ inputs.eval_limit }}" --eval_only
+
+      - name: Upload evaluated metrics.json to private Release
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          gh release upload "${{ inputs.target_tag }}" -R tryoooooofff/EEA /tmp/s4out/metrics.json --clobber
+
+  export-s4:
+    name: export-int8-onnx-and-register
+    needs: train-s4
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Sparse checkout from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/scripts/nla_foundation_model.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_43/verify.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_43/export_s4_onnx.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_43/register_s4_catalog.py
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install onnx onnxscript onnxruntime numpy sentencepiece
+
+      - name: Download S4 checkpoint, dev set, and baseline ONNX
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          mkdir -p /tmp/s4rel /tmp/base
+          gh release download "${{ inputs.target_tag }}" -R tryoooooofff/EEA \
+            -p model.pt -p dev.jsonl -D /tmp/s4rel --clobber
+          (gh release download v95m-v2 -R tryoooooofff/EEA-api -p model95m.onnx -D /tmp/base --clobber) || echo "baseline download skipped"
+          ls -lh /tmp/s4rel /tmp/base
+
+      - name: Export int8 ONNX, verify 640-context forward, compare vs baseline ONNX
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          PYTHONPATH="$D/m15_16_2_43" python "$D/m15_16_2_43/export_s4_onnx.py" \
+            --model /tmp/s4rel/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --dev /tmp/s4rel/dev.jsonl --out model95m.onnx --summary s4_onnx_eval.json \
+            --n_eval "${{ inputs.onnx_eval_n }}" --baseline_onnx /tmp/base/model95m.onnx
+
+      - name: Gate ONNX quality before public release
+        run: |
+          python - <<'EOF'
+          import json
+          s = json.load(open("s4_onnx_eval.json"))
+          assert s["long_ctx_600_ok"] is True, "long context 600 forward failed"
+          assert s["top1_agree"] >= 0.85, f"top1 agreement too low: {s['top1_agree']}"
+          print("GATE_OK", s["pipeline_trusted_acc"], (s.get("baseline") or {}).get("pipeline_trusted_acc"))
+          EOF
+
+      - name: Publish ONNX to private EEA and public EEA-api releases
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          TAG="${{ inputs.onnx_tag }}"
+          gh release create "$TAG" -R tryoooooofff/EEA --title "Pro S4 int8 ONNX ($TAG)" \
+            --notes "int8 ONNX from ${{ inputs.target_tag }}. Supports Pro ctx_len=640." model95m.onnx s4_onnx_eval.json || true
+          gh release upload "$TAG" -R tryoooooofff/EEA model95m.onnx s4_onnx_eval.json --clobber
+          gh release create "$TAG" -R tryoooooofff/EEA-api --title "Pro S4 int8 ONNX" \
+            --notes "NLA-v2.2-Pro (95M S4) int8 ONNX. Selectable in Studio dropdown as 95m-s4." model95m.onnx || true
+          gh release upload "$TAG" -R tryoooooofff/EEA-api model95m.onnx --clobber
+          gh release view "$TAG" -R tryoooooofff/EEA-api --json assets --jq '.assets[] | [.name,.size] | @tsv'
+
+      - name: Register S4 in Studio model dropdown (keep default 95m-v2)
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_43"
+          python "$D/register_s4_catalog.py" --tag "${{ inputs.onnx_tag }}" --model_id "95m-s4" \
+            --label "NLA-v2.2-Pro (95M)" --summary-json s4_onnx_eval.json
