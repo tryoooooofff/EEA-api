@@ -448,6 +448,7 @@ def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
         "verdict": verdict, "feedback": feedback, "expr_value": expr_value,
         "issues": issues, "issue": issue, "fields": fields, "conds": conds,
         "missing": missing, "dup_vals": dup_vals, "repeat_vals": repeat_vals,
+        "outside": outside, "not_in_ci": expr_not_from_ci,
         "type_ok": type_ok, "verify_ok": verify_ok, "count_ok": count_ok,
         "strict_missing": strict_missing,
     }
@@ -628,17 +629,65 @@ def init():
     print("model loaded:", _loaded_model_id, "inputs:", [i.name for i in _session.get_inputs()], flush=True)
 
 
-def _dedup_for_round2(text: str, max_repeats: int = 2, max_chars: int = 900) -> str:
-    """Collapse runaway repeated lines in a failed attempt before feeding it back in Round 2."""
-    out, seen = [], {}
-    for line in str(text or "").splitlines():
-        s = line.strip()
-        if s and seen.get(s, 0) >= max_repeats:
+def _compact_r1_for_round2(v: dict) -> tuple:
+    """Build a compact Round-2 context from Attempt 1: keep only key fields and actionable errors.
+
+    Retains training-format labels (`Assistant-attempt: ...` + `Tool: ...`) so the model stays
+    close to its SFT distribution while cutting ~40-55% of R2 prompt tokens.
+    """
+    fields = v.get("fields") or {}
+    conds = v.get("conds") or []
+    lines = []
+    seen_vals = set()
+    for name, val, ignored in conds:
+        if ignored:
             continue
-        if s:
-            seen[s] = seen.get(s, 0) + 1
-        out.append(line)
-    return "\n".join(out)[:max_chars]
+        key = f"{name}={num_str(val)}"
+        if key in seen_vals:
+            continue
+        seen_vals.add(key)
+        lines.append(f"C{len(lines) + 1}: {key}"[:60])
+        if len(lines) >= 6:
+            break
+    if lines:
+        cnt_val = len(lines)
+    else:
+        cnt_val = None
+    count_f = fields.get("Count", "")
+    lines.append(f"Count: {count_f if count_f else (cnt_val if cnt_val is not None else '?')}")
+    if fields.get("Goal"):
+        lines.append(f"Goal: {fields['Goal'][:40]}")
+    if fields.get("Expression"):
+        lines.append(f"Expression: {fields['Expression'][:80]}")
+    if fields.get("Answer"):
+        ans_short = re.findall(r"-?\d+(?:\.\d+)?", fields["Answer"])
+        if ans_short:
+            lines.append(f"Answer: {ans_short[0]}")
+    compact_attempt = "\n".join(lines)[:700]
+
+    parts = [f"expr_value={num_str(v['expr_value']) if v.get('expr_value') is not None else 'error'}",
+             "verdict=FAIL"]
+    fixes = []
+    if "calc_error" in v.get("issues", []) or "no_expression" in v.get("issues", []):
+        fixes.append("need_valid_expr")
+    if v.get("outside"):
+        fixes.append("outside_C=[" + ",".join(v["outside"][:4]) + "]")
+    if v.get("not_in_ci"):
+        fixes.append("expr_not_in_C=[" + ",".join(v["not_in_ci"][:4]) + "]")
+    if v.get("missing"):
+        fixes.append("missing=[" + ",".join(v["missing"][:5]) + "]")
+    if v.get("dup_vals"):
+        fixes.append("dup_C=[" + ",".join(v["dup_vals"][:3]) + "]")
+    if not v.get("count_ok", True):
+        fixes.append("Count!=C_lines")
+    if v.get("verify_ok") is False:
+        fixes.append("Verify_eq_wrong")
+    elif v.get("verify_ok") is None and v.get("fields", {}).get("Verify"):
+        fixes.append("Verify_bad_format")
+    if fixes:
+        parts.append("fix=" + "; ".join(fixes)[:220])
+    short_tool = "Tool: " + "; ".join(parts)
+    return compact_attempt, short_tool
 
 
 def _is_looping(prev_text: str, gen_count: int) -> bool:
@@ -854,7 +903,8 @@ def run_inference(question: str, mode: str = "v2", emit=None):
             l2 = f"{label_prefix}Attempt 2 · 根据工具反馈自我纠错"
             say({"type": "round_start", "round": r2, "label": l2})
             say({"type": "stage", "round": r2, "stage": "thinking", "label": "Round 2 · 根据校验器反馈重写条件与表达式…"})
-            a2, p2, g2 = gen(round2_prompt(q_text, _dedup_for_round2(a1), v1["feedback"], extra_context),
+            c1_txt, c1_fb = _compact_r1_for_round2(v1)
+            a2, p2, g2 = gen(round2_prompt(q_text, c1_txt, c1_fb, extra_context),
                              lambda stxt: say({"type": "delta", "round": r2, "text": stxt}))
             tot_prompt_tok += len(p2); tot_gen_tok += g2
             say({"type": "stage", "round": r2, "stage": "verifying", "label": "Tool verify · 复核第二轮…"})
