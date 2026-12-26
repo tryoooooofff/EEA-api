@@ -10,8 +10,10 @@ Routes:
   POST /ui/keys/revoke     -> revoke key by prefix (admin)
 """
 import ast
+import copy
 import ctypes
 import gc
+import itertools
 import hashlib
 import json
 import operator
@@ -536,6 +538,161 @@ def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
     }
 
 
+_CAND_OPS = ("+", "-", "*", "/")
+_CAND_AST_OPS = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/"}
+_CAND_OP_NODES = {o: ast.parse("1" + o + "1", mode="eval").body.op for o in _CAND_OPS}
+
+
+def _cand_binops(tree):
+    out = []
+    def w(n):
+        if isinstance(n, ast.BinOp) and type(n.op) in _CAND_AST_OPS:
+            out.append(n)
+        for c in ast.iter_child_nodes(n):
+            w(c)
+    w(tree)
+    return out
+
+
+def _gen_expr_candidates(base_exprs, cond_vals, max_c=450):
+    """Bounded symbolic variants of a model expression (operator swaps, operand order, parens, missing term)."""
+    cands, seen = [], set()
+
+    def add(s):
+        if s and len(s) <= 90 and s not in seen and len(cands) < max_c:
+            seen.add(s)
+            cands.append(s)
+
+    cond_vals = [v for v in dict.fromkeys(round(float(x), 8) for x in cond_vals) if abs(v) < 1e7][:8]
+    for E in base_exprs:
+        E = (E or "").strip()
+        if not E:
+            continue
+        add(E)
+        try:
+            tree = ast.parse(E, mode="eval")
+        except Exception:
+            continue
+        nodes = _cand_binops(tree)
+        for i in range(len(nodes)):
+            cur = _CAND_AST_OPS[type(nodes[i].op)]
+            for o in _CAND_OPS:
+                if o != cur:
+                    t2 = copy.deepcopy(tree)
+                    _cand_binops(t2)[i].op = _CAND_OP_NODES[o]
+                    add(ast.unparse(t2))
+        if 2 <= len(nodes) <= 4:
+            for i, j in itertools.combinations(range(len(nodes)), 2):
+                oi = _CAND_AST_OPS[type(nodes[i].op)]
+                oj = _CAND_AST_OPS[type(nodes[j].op)]
+                for a in _CAND_OPS:
+                    if a == oi:
+                        continue
+                    for b in _CAND_OPS:
+                        if b == oj:
+                            continue
+                        t2 = copy.deepcopy(tree)
+                        n2 = _cand_binops(t2)
+                        n2[i].op = _CAND_OP_NODES[a]
+                        n2[j].op = _CAND_OP_NODES[b]
+                        add(ast.unparse(t2))
+        leaves = [n.value for n in ast.walk(tree)
+                  if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool)]
+        if 2 <= len(leaves) <= 4:
+            for perm in itertools.permutations(leaves):
+                if list(perm) == leaves:
+                    continue
+                t2 = copy.deepcopy(tree)
+                idx = 0
+                for n in ast.walk(t2):
+                    if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool):
+                        n.value = perm[idx]
+                        idx += 1
+                add(ast.unparse(t2))
+        if len(leaves) == 3 and len(nodes) == 2:
+            for p in itertools.permutations(leaves):
+                a, b, c = (num_str(x) for x in p)
+                for o1 in _CAND_OPS:
+                    for o2 in _CAND_OPS:
+                        add(f"({a}{o1}{b}){o2}{c}")
+                        add(f"{a}{o1}({b}{o2}{c})")
+    if cond_vals and len(cands) < max_c:
+        for head in [e for e in base_exprs if e and re.search(r"[+\-*/]\s*$", e.strip())][:2]:
+            h = head.strip()
+            for n in cond_vals:
+                add(h + num_str(n))
+                for op in _CAND_OPS:
+                    add(h[:-1].rstrip() + op + num_str(n))
+            for n in cond_vals[:6]:
+                for m in cond_vals[:6]:
+                    for op in _CAND_OPS:
+                        add(h + num_str(n) + op + num_str(m))
+        if len(cond_vals) >= 3 and len(cands) < max_c:
+            for a, b, c in itertools.permutations(cond_vals[:5], 3):
+                if len(cands) >= max_c:
+                    break
+                for o1 in _CAND_OPS:
+                    for o2 in _CAND_OPS:
+                        add(f"{num_str(a)}{o1}{num_str(b)}{o2}{num_str(c)}")
+                        add(f"({num_str(a)}{o1}{num_str(b)}){o2}{num_str(c)}")
+    return cands
+
+
+def _expr_cand_score(v):
+    if v.get("expr_value") is None:
+        return -1000.0
+    iss = set(v["issues"])
+    s = 0.0
+    if v["verdict"] == "PASS":
+        s += 1000
+    if "answer_mismatch" not in iss and v["fields"].get("Answer") is not None:
+        s += 80
+    if v.get("verify_ok") is True:
+        s += 30
+    if not v.get("expr_not_from_ci"):
+        s += 50
+    if not v.get("dup_vals") and not v.get("outside"):
+        s += 40
+    if v.get("type_ok"):
+        s += 15
+    if "cond_not_in_problem" in iss:
+        s -= 25
+    return s
+
+
+def improve_attempt_expression(text, question, strict_missing=True, extra_allowed=None, prev_text=None):
+    """Pure-CPU candidate-expression reranking: keep model's Expression unless a variant scores clearly better."""
+    v0 = verify_attempt(text, question, strict_missing=strict_missing, extra_allowed=extra_allowed)
+    if v0["verdict"] == "PASS":
+        return text, v0, None
+    fields0, conds0, _ = parse_attempt(text)
+    cond_vals = [c[1] for c in conds0 if not c[2]]
+    prev_expr = ""
+    if prev_text:
+        pf, _, _ = parse_attempt(prev_text)
+        prev_expr = pf.get("Expression", "")
+    orig_expr = fields0.get("Expression", "")
+    cands = _gen_expr_candidates([orig_expr, prev_expr], cond_vals)
+    best_s, best_t, best_v = _expr_cand_score(v0), None, None
+    has_expr_line = bool(re.search(r"(?m)^\s*Expression\s*:", text))
+    for c in cands:
+        if c == orig_expr.strip():
+            continue
+        if has_expr_line:
+            t2 = re.sub(r"(?m)^(\s*Expression\s*:\s*).*$", lambda m: m.group(1) + c, text, count=1)
+        else:
+            t2 = text.rstrip() + f"\nExpression: {c}"
+        # Drop stale Verify line from the replaced expression so verification checks the new one cleanly
+        t2 = re.sub(r"(?m)^\s*Verify\s*:.*$\n?", "", t2).rstrip()
+        v = verify_attempt(t2, question, strict_missing=strict_missing, extra_allowed=extra_allowed)
+        sc = _expr_cand_score(v)
+        if sc > best_s + 10:
+            best_s, best_t, best_v = sc, t2, v
+    if best_t is not None:
+        return best_t, best_v, (orig_expr, best_v["fields"].get("Expression", ""))
+    return text, v0, None
+
+
 def round1_prompt(question, extra_context=None):
     ctx = f" {extra_context}" if extra_context else ""
     return (f"User: {question}{ctx} Read the problem. List every numeric condition as C1..Cn, then Goal, Plan, "
@@ -1049,10 +1206,13 @@ def run_inference(question: str, mode: str = "v2", emit=None):
         tot_prompt_tok += len(p1); tot_gen_tok += g1
         say({"type": "stage", "round": r1, "stage": "verifying", "label": "Tool verify · 正在校验表达式与逆运算…"})
         v1 = verify_attempt(a1, q_text, strict_missing=strict_missing, extra_allowed=extra_allowed)
+        chg1 = None
+        if v1["verdict"] != "PASS":
+            a1, v1, chg1 = improve_attempt_expression(a1, q_text, strict_missing=strict_missing, extra_allowed=extra_allowed)
         val1, alt1, src1 = pick_from_verify(v1)
         tier1 = cand_tier(v1, src1)
         v_label1 = "PASS" if v1["verdict"] == "PASS" else ("CALC" if v1["expr_value"] is not None else "FAIL")
-        fb1 = v1["feedback"] + f" | selected={src1}"
+        fb1 = v1["feedback"] + f" | selected={src1}" + (f" | expr_rerank: {chg1[0]} -> {chg1[1]}" if chg1 else "")
         say({"type": "verify", "round": r1, "verdict": v_label1, "strict_verdict": v1["verdict"], "issue": v1["issue"], "feedback": fb1, "expr_value": v1["expr_value"]})
         say({"type": "tool_result", "round": r1, "ok": val1 is not None, "result": val1, "feedback": fb1})
         attempts.append(a1); verdicts.append(v1["verdict"]); feedbacks.append(fb1); fields_list.append(v1["fields"])
@@ -1072,10 +1232,14 @@ def run_inference(question: str, mode: str = "v2", emit=None):
             tot_prompt_tok += len(p2); tot_gen_tok += g2
             say({"type": "stage", "round": r2, "stage": "verifying", "label": "Tool verify · 复核第二轮…"})
             v2 = verify_attempt(a2, q_text, strict_missing=strict_missing, extra_allowed=extra_allowed)
+            chg2 = None
+            if v2["verdict"] != "PASS":
+                a2, v2, chg2 = improve_attempt_expression(a2, q_text, strict_missing=strict_missing,
+                                                         extra_allowed=extra_allowed, prev_text=a1)
             val2, alt2, src2 = pick_from_verify(v2)
             tier2 = cand_tier(v2, src2)
             v_label2 = "PASS" if v2["verdict"] == "PASS" else ("CALC" if v2["expr_value"] is not None else "FAIL")
-            fb2 = v2["feedback"] + f" | selected={src2}"
+            fb2 = v2["feedback"] + f" | selected={src2}" + (f" | expr_rerank: {chg2[0]} -> {chg2[1]}" if chg2 else "")
             say({"type": "verify", "round": r2, "verdict": v_label2, "strict_verdict": v2["verdict"], "issue": v2["issue"], "feedback": fb2, "expr_value": v2["expr_value"]})
             say({"type": "tool_result", "round": r2, "ok": val2 is not None, "result": val2, "feedback": fb2})
             attempts.append(a2); verdicts.append(v2["verdict"]); feedbacks.append(fb2); fields_list.append(v2["fields"])
