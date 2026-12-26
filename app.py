@@ -778,15 +778,14 @@ def pick_from_verify(v: dict):
         ans_v = float(str(v.get("fields", {}).get("Answer", "")).strip())
     except Exception:
         ans_v = None
-    iss = set(v.get("issues", []))
-    expr_untrusted = bool({"verify_fail", "no_verify", "calc_error", "no_expression", "expr_not_from_conditions",
-                           "cond_not_in_problem", "duplicate_condition_value"} & iss)
-    if expr_v is not None and (not expr_untrusted or ans_v is None):
+    # Calculator value of Expression is exact arithmetic; always prefer it over model mental-math
+    # Answer field whenever Expression evaluates. Soft issues (verify/count/missing conditions)
+    # mark the result unverified for display, not grounds to hide the calculator value.
+    if expr_v is not None:
         alt = ans_v if (ans_v is not None and abs(ans_v - expr_v) > 1e-6) else None
         return expr_v, alt, "calculator_expression"
     if ans_v is not None:
-        alt = expr_v if (expr_v is not None and abs(ans_v - expr_v) > 1e-6) else None
-        return ans_v, alt, "answer_field_over_untrusted_expression"
+        return ans_v, None, "answer_field_fallback"
     return None, None, "none"
 
 
@@ -860,17 +859,12 @@ def run_inference(question: str, mode: str = "v2", emit=None):
              "self_corrected": False, "rounds": 1, "trace": {"raw": p, "expression": expr}, "usage": usage_dict()})
         return
 
-    UNTRUSTED_ISSUES = {"verify_fail", "no_verify", "calc_error", "no_expression",
-                        "expr_not_from_conditions", "cond_not_in_problem", "duplicate_condition_value"}
-
     def cand_tier(v, src):
         if v["verdict"] == "PASS" and src == "calculator_expression":
             return 3
         if src == "calculator_expression":
             return 2
-        if v.get("expr_value") is not None and not (UNTRUSTED_ISSUES & set(v.get("issues", []))):
-            return 2
-        if src == "answer_field_over_untrusted_expression":
+        if src == "answer_field_fallback":
             return 1
         return 0
 
@@ -924,12 +918,11 @@ def run_inference(question: str, mode: str = "v2", emit=None):
 
         bv, val, alt, src, tier = best
         trusted = tier >= 2 and val is not None
-        out_val = val if trusted else None
-        cand_num = num_str(val) if val is not None else None
+        out_val = val if val is not None else None
         return {
             "value": out_val,
             "answer": num_str(out_val) if out_val is not None else None,
-            "candidate": cand_num if (out_val is None and cand_num is not None) else None,
+            "candidate": None,
             "verified": bv["verdict"] == "PASS",
             "trusted": trusted,
             "self_corrected": self_corr,
@@ -979,7 +972,7 @@ def run_inference(question: str, mode: str = "v2", emit=None):
     _trim_memory()
     say({"type": "final", "answer": r["answer"], "verified": r["verified"],
          "self_corrected": r["self_corrected"], "rounds": r["rounds"],
-         "reason": None if r["answer"] is not None else "verification_failed",
+         "reason": (None if r["verified"] else ("unverified_candidate" if r["answer"] is not None else "verification_failed")),
          "alternative_answer": None, "source": r["source"],
          "candidate_answer": r["candidate"], "trace": r["trace"], "usage": usage_dict()})
 
@@ -1412,10 +1405,12 @@ function addAssistantCard(){
     let badges="";
     if(ev.self_corrected) badges+=`<span class="badge ok">Self-corrected</span>`;
     const failed=ev.answer==null;
-    let main=ev.answer!=null?esc(ev.answer):(ev.reason==="verification_failed"?"未通过校验，未给出确定答案":"未能得出可靠结果");
+    let main=ev.answer!=null?esc(ev.answer):"未能得出数值结果（算式无法计算）";
     let extra="";
-    if(ev.candidate_answer && ev.answer==null) extra+=`<div style="font-size:11.5px;color:#8b97ab;margin-top:6px;font-weight:400">未验证参考值（可能有误）：${esc(ev.candidate_answer)}</div>`;
-    else if(ev.answer!=null && ev.verified===false && ev.source==="calculator_expression") extra+=`<div style="font-size:11.5px;color:#8b97ab;margin-top:6px;font-weight:400">计算器算式结果（部分条件检查未全过）</div>`;
+    if(ev.answer!=null && ev.verified===false){
+      const note=ev.source==="multi_part"?"部分小问未通过完整校验，结果供参考":(ev.source==="calculator_expression"?"计算器算式结果（条件或逆运算未全过校验，供参考）":"模型参考值（未通过校验，可能有误）");
+      extra+=`<div style="font-size:11.5px;color:#8b97ab;margin-top:6px;font-weight:400">${note}</div>`;
+    }
     st.fw.innerHTML=`<div class="final-label"><span>FINAL ANSWER</span>${badges}</div><div class="final${failed?" failed":""}">${main}${extra}</div>`;
     if(ev.usage){
       st.meta.style.display="block";
