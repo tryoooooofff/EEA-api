@@ -1014,6 +1014,44 @@ def generate_text(prompt: str, on_piece=None, sess=None, sp=None, max_new=None, 
     gen_ids = []
     gen_count = 0
 
+    if "past_kv" in input_names and "past_k_0" not in input_names:
+        # Packed KV-cache ONNX: single tensor past_kv [2*n_layers, B, nh, P, hd] -> [logits, present_kv]
+        pk_spec = next(i for i in sess_inputs if i.name == "past_kv").shape
+        n_layers = (int(pk_spec[0]) // 2) if isinstance(pk_spec[0], int) else 8
+        nh = int(pk_spec[2]) if isinstance(pk_spec[2], int) else 6
+        hd = int(pk_spec[4]) if isinstance(pk_spec[4], int) else 64
+        past = np.zeros((2 * n_layers, 1, nh, 0, hd), dtype=np.float32)
+        cur_in = np.array([[BOS_ID] + prompt_ids], dtype=np.int64)
+        sp_pos = np.array([0], dtype=np.int64)
+        cur_len = len(prompt_ids) + 1
+        limit = min(max_new, max(1, ctx_len - cur_len - 1))
+        for _ in range(limit):
+            outs = sess.run(None, {"input_ids": cur_in, "start_pos": sp_pos, "past_kv": past})
+            logits, past = outs[0], outs[1]
+            best = int(np.argmax(logits[0, -1, :]))
+            del outs, logits
+            if best == EOS_ID:
+                break
+            gen_ids.append(best)
+            gen_count += 1
+            cur_in = np.array([[best]], dtype=np.int64)
+            sp_pos = np.array([cur_len], dtype=np.int64)
+            cur_len += 1
+            cur = sp.decode_ids(gen_ids)
+            piece = cur[len(prev_text):]
+            prev_text = cur
+            if piece and on_piece is not None:
+                on_piece(piece)
+            pa = prev_text.rfind("\nAnswer:")
+            if pa != -1 and "\n" in prev_text[pa + 8:]:
+                break
+            st = prev_text.lstrip()
+            if st.lower().startswith("confirm") and "\n" in st:
+                break
+            if _is_looping(prev_text, gen_count):
+                break
+        return prev_text.strip(), prompt_ids, gen_count
+
     if "past_k_0" in input_names:
         # KV-cache ONNX fast path: prefill full prompt once, then decode 1 token per step.
         past_specs = {i.name: i for i in sess_inputs}
