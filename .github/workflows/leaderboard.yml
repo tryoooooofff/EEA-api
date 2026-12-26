@@ -19,14 +19,14 @@ jobs:
           - model_id: 95m-v2
             onnx_tag: v95m-v2
             ctx_len: 640
-            max_new: 128
+            max_new: 160
           - model_id: 95m-s4
             onnx_tag: v95m-s4
-            ctx_len: 512
-            max_new: 128
+            ctx_len: 640
+            max_new: 160
           - model_id: 30m-flash2
             onnx_tag: v30m-flash2
-            ctx_len: 512
+            ctx_len: 640
             max_new: 160
     steps:
       - name: Sparse checkout eval scripts from private EEA
