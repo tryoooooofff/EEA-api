@@ -1749,45 +1749,49 @@ html[data-theme="light"] .klist{color:#475467}
       <h3>模型介绍</h3>
       <button class="btn ghost sm" id="closeModelInfo">关闭</button>
     </div>
+      <div class="mi-note">固定测评榜单：同题同管线留出 96 题（中文真题 20 · 英文留出 20 · GSM8K 20 · 工具失败重试 24 · Confirm 12）；总智商指数 = 每项得分 × 1/5 之和</div>
     <div class="mi-grid">
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-v2.1-Pro</span><span class="mcard-tag default">默认 · 深度自纠</span></div>
-        <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 最大上下文 512 tokens · 权重 173 MB · 运行内存 ~420–470 MB</div>
-        <div class="mcard-sec">Benchmark · 留出测试集 24 题（未见模板）</div>
+        <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 最大上下文 640 tokens · 权重 173 MB · 运行内存 ~420–470 MB</div>
+        <div class="mcard-iq"><span>总智商指数</span><b>1.7</b><em>5 项均分</em></div>
+        <div class="mcard-sec">固定榜单 · 留出 96 题（同题同管线）</div>
         <div class="mcard-metrics">
-          <div class="mrow"><span>条件抽取 F1</span><div class="mbar"><i style="width:87.4%"></i></div><b>0.874</b></div>
-          <div class="mrow"><span>条件计数准确率</span><div class="mbar"><i style="width:68.8%"></i></div><b>68.8%</b></div>
-          <div class="mrow"><span>表达式准确率</span><div class="mbar"><i style="width:62.5%"></i></div><b>62.5%</b></div>
-          <div class="mrow"><span>二轮纠错成功</span><div class="mbar"><i style="width:75%"></i></div><b>6/8</b></div>
-          <div class="mrow"><span>确认准确率</span><div class="mbar"><i style="width:87.5%"></i></div><b>87.5%</b></div>
+          <div class="mrow"><span>中文真题</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
+          <div class="mrow"><span>英文留出</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
+          <div class="mrow"><span>GSM8K test</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
+          <div class="mrow"><span>工具失败重试</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
+          <div class="mrow"><span>Confirm 保持率</span><div class="mbar"><i style="width:8.3%"></i></div><b>8.3%</b></div>
         </div>
         <div class="mcard-pos"><b>模型定位</b>复杂应用题与多步条件推理首选；内置计算器校验与二轮自我纠错，准确率优先，内存占用较高。</div>
       </div>
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-v2.2-Pro</span><span class="mcard-tag beta">新 · 广题型实验版</span></div>
         <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 最大上下文 512 tokens · 权重 173.6 MB · 运行内存 ~420–470 MB</div>
-        <div class="mcard-sec">Benchmark · 广题型留出 dev 小样本（18 题，真实实测）</div>
+        <div class="mcard-iq"><span>总智商指数</span><b>17.7</b><em>5 项均分</em></div>
+        <div class="mcard-sec">固定榜单 · 留出 96 题（同题同管线）</div>
         <div class="mcard-metrics">
-          <div class="mrow"><span>条件抽取 F1</span><div class="mbar"><i style="width:82.9%"></i></div><b>0.829</b></div>
-          <div class="mrow"><span>条件计数准确率</span><div class="mbar"><i style="width:66.7%"></i></div><b>66.7%</b></div>
-          <div class="mrow"><span>表达式准确率</span><div class="mbar"><i style="width:33.3%"></i></div><b>33.3%</b></div>
-          <div class="mrow"><span>相遇/追及(4题)</span><div class="mbar"><i style="width:75%"></i></div><b>3/4</b></div>
-          <div class="mrow"><span>水管/多阶段(4题)</span><div class="mbar"><i style="width:0%"></i></div><b>0/4</b></div>
+          <div class="mrow"><span>中文真题</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
+          <div class="mrow"><span>英文留出</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
+          <div class="mrow"><span>GSM8K test</span><div class="mbar"><i style="width:5.0%"></i></div><b>5.0%</b></div>
+          <div class="mrow"><span>工具失败重试</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
+          <div class="mrow"><span>Confirm 保持率</span><div class="mbar"><i style="width:83.3%"></i></div><b>83.3%</b></div>
         </div>
-        <div class="mcard-pos"><b>模型定位</b>在 v2.1-Pro 基础上专项训练相遇、追及、多小问与水管分率题型：相遇/追及条件抽取明显增强（同池两轮正确率 25% vs v2.1 的 8.3%），但简单价格应用题与水管多阶段题仍不稳定。日常通用题建议先用 v2.1-Pro，新题型可切换本模型对比。</div>
+        <div class="mcard-pos"><b>模型定位</b>在 v2.1-Pro 基础上专项训练相遇、追及、多小问与水管分率题型；日常通用题建议先用 v2.1-Pro，新题型可切换本模型对比。</div>
       </div>
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-Flash-2.0</span><span class="mcard-tag fast">快速回答 · KV 加速</span></div>
         <div class="mcard-params">模型参数：30M（<span>30,286,464</span>）· 最大上下文 512 tokens · KV-cache int8 权重约 69.5 MB · 支持算式候选自动修正</div>
-        <div class="mcard-sec">Benchmark · KV int8 ONNX 留出与工具失败重试实测（含 R2 候选式选优）</div>
+        <div class="mcard-iq"><span>总智商指数</span><b>34.5</b><em>5 项均分</em></div>
+        <div class="mcard-sec">固定榜单 · 留出 96 题（同题同管线）</div>
         <div class="mcard-metrics">
-          <div class="mrow"><span>工具失败重试正确率</span><div class="mbar"><i style="width:54.7%"></i></div><b>54.7%</b></div>
-          <div class="mrow"><span>英文留出正确率</span><div class="mbar"><i style="width:13.8%"></i></div><b>13.8%</b></div>
-          <div class="mrow"><span>中文真题正确率</span><div class="mbar"><i style="width:2.5%"></i></div><b>2.5%</b></div>
+          <div class="mrow"><span>中文真题</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
+          <div class="mrow"><span>英文留出</span><div class="mbar"><i style="width:10.0%"></i></div><b>10.0%</b></div>
           <div class="mrow"><span>GSM8K test</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
-          <div class="mrow"><span>Confirm 保持率</span><div class="mbar"><i style="width:81.3%"></i></div><b>81.3%</b></div>
+          <div class="mrow"><span>工具失败重试</span><div class="mbar"><i style="width:62.5%"></i></div><b>62.5%</b></div>
+          <div class="mrow"><span>Confirm 保持率</span><div class="mbar"><i style="width:100.0%"></i></div><b>100.0%</b></div>
         </div>
-        <div class="mcard-pos"><b>模型定位</b>面向工具调用失败自我修正的 30M 快模型：工具失败时按报错类型补全条件与重写算式，重试表达式实测正确率 54.7%（初代 Flash 约 3.1%）。带 KV 缓存增量解码，日常短题快答优先；复杂中文多步题建议切换 NLA-v2.1/v2.2-Pro。</div>
+        <div class="mcard-pos"><b>模型定位</b>面向工具调用失败自我修正的 30M 快模型：工具失败时按报错类型补全条件与重写算式；带 KV 缓存增量解码，日常短题快答优先；复杂中文多步题建议切换 NLA-v2.1/v2.2-Pro。</div>
       </div>
     </div>
   </div>
@@ -2218,6 +2222,7 @@ async function refreshUserStats(){
 }
 
 const I18N_ZH={
+  "固定榜单 · 留出 96 题（同题同管线）":"Fixed benchmark · 96 held-out items (same items & pipeline)",
   "会话记录":"Chats","模型介绍":"Model Info","账户":"Account","新建会话":"New Chat",
   "生成":"Generate","关闭":"Close","保存并关闭":"Save & Close","取消":"Cancel",
   "API Key 管理":"API Key Management","管理员查看 Key 列表（用当前管理 Key）":"Admin: list keys (with current key)",
