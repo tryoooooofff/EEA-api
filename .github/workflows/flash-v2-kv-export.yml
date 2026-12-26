@@ -34,7 +34,7 @@ jobs:
       - name: Install python deps
         run: |
           python -m pip install --upgrade pip
-          pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install onnx onnxscript onnxruntime numpy sentencepiece
 
       - name: Download Flash v2 final checkpoint
@@ -45,7 +45,7 @@ jobs:
           gh release download flash-v2-final -R tryoooooofff/EEA -p model.pt -D /tmp/final --clobber
           ls -lh /tmp/final
 
-      - name: Export KV-cache int8 ONNX (dynamo=False)
+      - name: Export KV-cache int8 ONNX (packed past_kv, dynamic_shapes)
         run: |
           D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
           python "$D/m15_16_2_44/export_fv2_onnx.py" \
@@ -65,21 +65,20 @@ jobs:
       - name: Fast KV ONNX generation smoke test
         run: |
           python - <<'PY'
-          import json, time
+          import time
           import numpy as np, onnxruntime as ort, sentencepiece as spm
           opts = ort.SessionOptions()
           opts.intra_op_num_threads = 2
           opts.enable_cpu_mem_arena = False
           opts.enable_mem_pattern = False
           sess = ort.InferenceSession("model30m.onnx", sess_options=opts, providers=["CPUExecutionProvider"])
-          names = [i.name for i in sess.get_inputs()]
-          assert "past_k_0" in names, names
-          sp = spm.SentencePieceProcessor(model_file="src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model")
           inp_specs = {i.name: i for i in sess.get_inputs()}
-          k0 = inp_specs["past_k_0"].shape
-          nh = int(k0[1]) if isinstance(k0[1], int) else 6
-          hd = int(k0[3]) if isinstance(k0[3], int) else 64
-          nl = sum(1 for n in names if n.startswith("past_k_"))
+          assert "past_kv" in inp_specs, list(inp_specs)
+          sp = spm.SentencePieceProcessor(model_file="src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model")
+          pk = inp_specs["past_kv"].shape
+          nkv = int(pk[0]) if isinstance(pk[0], int) else 16
+          nh = int(pk[2]) if isinstance(pk[2], int) else 6
+          hd = int(pk[4]) if isinstance(pk[4], int) else 64
           prompts = [
               "User: 小明有 50 元，买一个 18 元的笔记本和一个 22 元的文具盒，还剩多少元？ Read the problem. List every numeric condition as C1..Cn, then Goal, Plan, Expression and Verify.\nAssistant:",
               "User: A shop had 40 apples and sold 12. How many apples remain? Read the problem. List every numeric condition as C1..Cn, then Goal, Plan, Expression and Verify.\nAssistant:",
@@ -87,26 +86,19 @@ jobs:
           t0 = time.time()
           for p in prompts:
               pids = [3] + sp.encode(p)[:340]
-              past = {}
-              for i in range(nl):
-                  past[f"past_k_{i}"] = np.zeros((1, nh, 0, hd), dtype=np.float32)
-                  past[f"past_v_{i}"] = np.zeros((1, nh, 0, hd), dtype=np.float32)
+              past = np.zeros((nkv, 1, nh, 0, hd), dtype=np.float32)
               cur_in = np.array([pids], dtype=np.int64)
               sp_pos = np.array([0], dtype=np.int64)
-              cur_len = len(pids)
               gen = []
               for _ in range(80):
-                  outs = sess.run(None, {"input_ids": cur_in, "start_pos": sp_pos, **past})
+                  outs = sess.run(None, {"input_ids": cur_in, "start_pos": sp_pos, "past_kv": past})
+                  past = outs[1]
                   nxt = int(np.argmax(outs[0][0, -1, :]))
-                  for j in range(nl):
-                      past[f"past_k_{j}"] = outs[1 + 2*j]
-                      past[f"past_v_{j}"] = outs[2 + 2*j]
                   if nxt == 4:
                       break
                   gen.append(nxt)
                   cur_in = np.array([[nxt]], dtype=np.int64)
-                  cur_len += 1
-                  sp_pos = np.array([cur_len], dtype=np.int64)
+                  sp_pos = np.array([len(pids) + len(gen)], dtype=np.int64)
               txt = sp.decode_ids(gen)
               print("GEN:", txt[:300], flush=True)
               assert "Expression" in txt or "C1" in txt or "Confirm" in txt, "degenerate KV output: " + txt[:200]
