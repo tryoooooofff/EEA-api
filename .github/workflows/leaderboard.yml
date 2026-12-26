@@ -80,7 +80,7 @@ jobs:
           ONNX_FILE=$(ls /tmp/lb/*.onnx | head -1)
           PYTHONPATH="$D" python "$D/eval_leaderboard.py" \
             --onnx "$ONNX_FILE" --spm /tmp/nla_spm32k.model --data_dir /tmp/evaldata \
-            --ctx_len ${{ matrix.ctx_len }} --max_new ${{ matrix.max_new }} \
+            --ctx_len ${{ matrix.ctx_len }} --max_new ${{ matrix.max_new }} --threads 4 \
             --model_id "${{ matrix.model_id }}" --out "leaderboard_${{ matrix.model_id }}.json"
           cat "leaderboard_${{ matrix.model_id }}.json"
           gh release create leaderboard -R tryoooooofff/EEA --title "Standardized leaderboard" || true
