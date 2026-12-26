@@ -59,17 +59,9 @@ DEFAULT_MODEL_CATALOG = {
         "ctx_len": int(os.environ.get("PRO_CTX_LEN", str(CTX_LEN))),
     },
     "30m-flash": {
-        "label": "NLA-Flash-1.0 (30M)",
-        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v30m-flash/model30m.onnx",
-        "file": "model30m.onnx",
-        "profile": "v2",
-        "max_new_tokens": 160,
-        "ctx_len": 512,
-    },
-    "30m-flash2": {
-        "label": "NLA-Flash-2.0-RC (30M)",
+        "label": "NLA-Flash-2.0 (30M)",
         "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v30m-flash2/model30m.onnx",
-        "file": "model30m_flash2_rc.onnx",
+        "file": "model30m_flash2.onnx",
         "profile": "v2",
         "max_new_tokens": 160,
         "ctx_len": 512,
@@ -1608,8 +1600,7 @@ html[data-theme="light"] .klist{color:#475467}
         <button class="btn ghost sm" id="stopBtn" style="display:none">停止</button>
         <select id="modelSel" title="切换推理模型（切换时先释放旧模型内存）">
           <option value="95m-v2">NLA-v2.1-Pro (95M)</option>
-          <option value="30m-flash">NLA-Flash-1.0 (30M)</option>
-          <option value="30m-flash2">NLA-Flash-2.0-RC (30M)</option>
+          <option value="30m-flash">NLA-Flash-2.0 (30M)</option>
         </select>
         <button class="send-arrow" id="sendBtn" title="发送" aria-label="发送"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg></button>
       </div>
@@ -1726,17 +1717,17 @@ html[data-theme="light"] .klist{color:#475467}
         <div class="mcard-pos"><b>模型定位</b>在 v2.1-Pro 基础上专项训练相遇、追及、多小问与水管分率题型：相遇/追及条件抽取明显增强（同池两轮正确率 25% vs v2.1 的 8.3%），但简单价格应用题与水管多阶段题仍不稳定。日常通用题建议先用 v2.1-Pro，新题型可切换本模型对比。</div>
       </div>
       <div class="mcard">
-        <div class="mcard-top"><span class="mcard-name">NLA-Flash-1.0</span><span class="mcard-tag fast">快速回答</span></div>
-        <div class="mcard-params">模型参数：30M（<span>30,286,464</span>）· 最大上下文 512 tokens · 权重 70 MB · 运行内存 ~140 MB</div>
-        <div class="mcard-sec">Benchmark · 留出测试集 24 题（可变条件数 + 单位锚点新题型）</div>
+        <div class="mcard-top"><span class="mcard-name">NLA-Flash-2.0</span><span class="mcard-tag fast">快速回答 · KV 加速</span></div>
+        <div class="mcard-params">模型参数：30M（<span>30,286,464</span>）· 最大上下文 512 tokens · KV-cache int8 权重约 69.5 MB · 支持算式候选自动修正</div>
+        <div class="mcard-sec">Benchmark · KV int8 ONNX 留出与工具失败重试实测（含 R2 候选式选优）</div>
         <div class="mcard-metrics">
-          <div class="mrow"><span>条件抽取 F1</span><div class="mbar"><i style="width:93.3%"></i></div><b>0.933</b></div>
-          <div class="mrow"><span>条件计数准确率</span><div class="mbar"><i style="width:87.5%"></i></div><b>87.5%</b></div>
-          <div class="mrow"><span>表达式准确率</span><div class="mbar"><i style="width:62.5%"></i></div><b>62.5%</b></div>
-          <div class="mrow"><span>二轮纠错成功</span><div class="mbar"><i style="width:75%"></i></div><b>6/8</b></div>
-          <div class="mrow"><span>确认准确率</span><div class="mbar"><i style="width:100%"></i></div><b>100%</b></div>
+          <div class="mrow"><span>工具失败重试正确率</span><div class="mbar"><i style="width:54.7%"></i></div><b>54.7%</b></div>
+          <div class="mrow"><span>英文留出正确率</span><div class="mbar"><i style="width:13.8%"></i></div><b>13.8%</b></div>
+          <div class="mrow"><span>中文真题正确率</span><div class="mbar"><i style="width:2.5%"></i></div><b>2.5%</b></div>
+          <div class="mrow"><span>GSM8K test</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
+          <div class="mrow"><span>Confirm 保持率</span><div class="mbar"><i style="width:81.3%"></i></div><b>81.3%</b></div>
         </div>
-        <div class="mcard-pos"><b>模型定位</b>快速回答、轻量省内存（体积约为 95M 的三分之一）；适合日常算术、条件提取与单位换算题，资源敏感场景优先。</div>
+        <div class="mcard-pos"><b>模型定位</b>面向工具调用失败自我修正的 30M 快模型：工具失败时按报错类型补全条件与重写算式，重试表达式实测正确率 54.7%（初代 Flash 约 3.1%）。带 KV 缓存增量解码，日常短题快答优先；复杂中文多步题建议切换 NLA-v2.1/v2.2-Pro。</div>
       </div>
     </div>
   </div>
