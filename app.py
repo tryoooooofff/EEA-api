@@ -64,6 +64,14 @@ DEFAULT_MODEL_CATALOG = {
         "max_new_tokens": 160,
         "ctx_len": 512,
     },
+    "30m-flash2": {
+        "label": "NLA-Flash-2.0-RC (30M)",
+        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v30m-flash2/model30m.onnx",
+        "file": "model30m_flash2_rc.onnx",
+        "profile": "v2",
+        "max_new_tokens": 160,
+        "ctx_len": 512,
+    },
     "95m-s4": {
         "label": "NLA-v2.2-Pro (95M)",
         "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-s4/model95m.onnx",
@@ -1386,6 +1394,7 @@ html[data-theme="light"] .klist{color:#475467}
         <select id="modelSel" title="切换推理模型（切换时先释放旧模型内存）">
           <option value="95m-v2">NLA-v2.1-Pro (95M)</option>
           <option value="30m-flash">NLA-Flash-1.0 (30M)</option>
+          <option value="30m-flash2">NLA-Flash-2.0-RC (30M)</option>
         </select>
         <button class="send-arrow" id="sendBtn" title="发送" aria-label="发送"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg></button>
       </div>
