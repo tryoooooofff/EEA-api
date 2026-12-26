@@ -1088,6 +1088,7 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
 .mcard-tag{font-size:10.5px;padding:2px 8px;border-radius:999px;font-weight:600}
 .mcard-tag.default{background:rgba(79,124,255,.16);color:#9bb8ff;border:1px solid rgba(79,124,255,.35)}
 .mcard-tag.fast{background:rgba(52,211,153,.12);color:#34d399;border:1px solid rgba(52,211,153,.35)}
+.mcard-tag.beta{background:rgba(167,139,250,.14);color:#c4b5fd;border:1px solid rgba(167,139,250,.35)}
 .mcard-params{font-size:12px;color:#a9b9d6;margin-bottom:12px;line-height:1.6}
 .mcard-params span{font-family:ui-monospace,Menlo,monospace;color:#c7d4ea}
 .mcard-sec{font-size:10.5px;color:var(--muted);letter-spacing:.5px;margin-bottom:7px}
@@ -1182,6 +1183,19 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
           <div class="mrow"><span>确认准确率</span><div class="mbar"><i style="width:87.5%"></i></div><b>87.5%</b></div>
         </div>
         <div class="mcard-pos"><b>模型定位</b>复杂应用题与多步条件推理首选；内置计算器校验与二轮自我纠错，准确率优先，内存占用较高。</div>
+      </div>
+      <div class="mcard">
+        <div class="mcard-top"><span class="mcard-name">NLA-v2.2-Pro</span><span class="mcard-tag beta">新 · 广题型实验版</span></div>
+        <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 最大上下文 512 tokens · 权重 173.6 MB · 运行内存 ~420–470 MB</div>
+        <div class="mcard-sec">Benchmark · 广题型留出 dev 小样本（18 题，真实实测）</div>
+        <div class="mcard-metrics">
+          <div class="mrow"><span>条件抽取 F1</span><div class="mbar"><i style="width:82.9%"></i></div><b>0.829</b></div>
+          <div class="mrow"><span>条件计数准确率</span><div class="mbar"><i style="width:66.7%"></i></div><b>66.7%</b></div>
+          <div class="mrow"><span>表达式准确率</span><div class="mbar"><i style="width:33.3%"></i></div><b>33.3%</b></div>
+          <div class="mrow"><span>相遇/追及(4题)</span><div class="mbar"><i style="width:75%"></i></div><b>3/4</b></div>
+          <div class="mrow"><span>水管/多阶段(4题)</span><div class="mbar"><i style="width:0%"></i></div><b>0/4</b></div>
+        </div>
+        <div class="mcard-pos"><b>模型定位</b>在 v2.1-Pro 基础上专项训练相遇、追及、多小问与水管分率题型：相遇/追及条件抽取明显增强（同池两轮正确率 25% vs v2.1 的 8.3%），但简单价格应用题与水管多阶段题仍不稳定。日常通用题建议先用 v2.1-Pro，新题型可切换本模型对比。</div>
       </div>
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-Flash-1.0</span><span class="mcard-tag fast">快速回答</span></div>
