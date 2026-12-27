@@ -41,7 +41,7 @@ jobs:
           GH_TOKEN: ${{ secrets.EEA_PAT }}
         run: |
           mkdir -p /tmp/s7rel /tmp/base
-          gh release download posttrain-95m-s7-r2 -R tryoooooofff/EEA -p model.pt -p keyword_dev.jsonl -D /tmp/s7rel --clobber
+          gh release download posttrain-95m-s7-r2 -R tryoooooofff/EEA -p model.pt -p dev.jsonl -p keyword_dev.jsonl -D /tmp/s7rel --clobber
           gh release download v95m-s5 -R tryoooooofff/EEA-api -p model95m.onnx -D /tmp/base --clobber
           ls -lh /tmp/s7rel /tmp/base
 
@@ -52,7 +52,7 @@ jobs:
             --model /tmp/s7rel/model.pt \
             --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
             --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
-            --dev /tmp/s7rel/keyword_dev.jsonl --out model95m.onnx --summary tmp_export.json \
+            --dev /tmp/s7rel/dev.jsonl --out model95m.onnx --summary tmp_export.json \
             --n_eval 1 --n_retry 1
 
       - name: Probe 20 real held-out questions (S7-R2 vs S5)
