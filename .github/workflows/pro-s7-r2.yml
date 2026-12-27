@@ -206,7 +206,7 @@ jobs:
         run: |
           mkdir -p /tmp/s7rel /tmp/base
           gh release download "${{ inputs.out_tag }}" -R tryoooooofff/EEA \
-            -p model.pt -p dev.jsonl -p keyword_dev.jsonl -p confirm_check.jsonl -p metrics.json -D /tmp/s7rel --clobber
+            -p model.pt -p dev.jsonl -p keyword_dev.jsonl -p confirm_check.jsonl -p metrics.json -p s7_onnx_eval.json -D /tmp/s7rel --clobber
           gh release download v95m-s5 -R tryoooooofff/EEA-api -p model95m.onnx -D /tmp/base --clobber
           ls -lh /tmp/s7rel /tmp/base
 
@@ -270,7 +270,7 @@ jobs:
           s = json.load(open("s7_onnx_eval.json"))
           k = json.load(open("s7_keyword_eval.json"))
           c = json.load(open("s7_confirm_eval.json"))
-          t = json.load(open("/tmp/s7rel/metrics.json"))
+          t = json.load(open("/tmp/s7rel/metrics.json")) if __import__("os").path.exists("/tmp/s7rel/metrics.json") else {}
           b = s.get("baseline") or {}
           log("TRAIN " + json.dumps({x: t.get(x) for x in ("updates", "chosen_weights", "val_loss_raw_final", "val_loss_swa", "dropped")}))
           log("S7_ONNX " + json.dumps({x: s.get(x) for x in ("kv_cache", "kv_parity", "onnx_mb", "top1_agree", "long_ctx_600_ok", "pipeline_trusted_acc", "retry_expr_acc")}))
