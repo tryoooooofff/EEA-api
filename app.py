@@ -28,6 +28,28 @@ import numpy as np
 import onnxruntime as ort
 import sentencepiece as spm
 
+def _load_dotenv(path: str) -> None:
+    """Load KEY=VALUE lines from local .env (never overrides real env vars, never logs values)."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                if line.startswith("export "):
+                    line = line[7:].lstrip()
+                k, _, v = line.partition("=")
+                k, v = k.strip(), v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    v = v[1:-1]
+                if k and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k) and k not in os.environ:
+                    os.environ[k] = v
+    except OSError:
+        pass
+
+
+_load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+
 PORT = int(os.environ.get("PORT", "3000"))
 ADMIN_KEY = os.environ.get("API_KEY", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -85,6 +107,402 @@ _last_switch_ts = 0.0
 _last_issue = 0.0
 _stats_lock = threading.Lock()
 
+# ---------------- MariaDB persistence (Enzonic Databases) ----------------
+# Credentials come ONLY from environment variables or a local .env file (never committed).
+def _db_config():
+    cfg = {
+        "host": os.environ.get("DB_HOST") or os.environ.get("MYSQL_HOST") or "us.cloud.enzonic.com",
+        "port": int(os.environ.get("DB_PORT") or os.environ.get("MYSQL_PORT") or "25726"),
+        "user": os.environ.get("DB_USER") or os.environ.get("DB_USERNAME") or os.environ.get("MYSQL_USER") or "",
+        "password": os.environ.get("DB_PASSWORD") or os.environ.get("MYSQL_PASSWORD") or "",
+        "database": os.environ.get("DB_NAME") or os.environ.get("DB_DATABASE") or os.environ.get("MYSQL_DATABASE") or "",
+    }
+    url = os.environ.get("DATABASE_URL") or ""
+    if url.startswith(("mysql://", "mariadb://")):
+        try:
+            from urllib.parse import urlsplit, unquote
+            u = urlsplit(url)
+            cfg["host"] = u.hostname or cfg["host"]
+            cfg["port"] = u.port or 3306
+            cfg["user"] = unquote(u.username or "") or cfg["user"]
+            cfg["password"] = unquote(u.password or "") or cfg["password"]
+            cfg["database"] = (u.path or "").lstrip("/") or cfg["database"]
+        except Exception:
+            pass
+    return cfg
+
+
+DB_CFG = _db_config()
+DB_ENABLED = (os.environ.get("DB_ENABLED", "1") != "0") and bool(
+    DB_CFG["user"] and DB_CFG["password"] and DB_CFG["database"]
+)
+
+_DB_TLS = threading.local()
+_DB_STATE = {"ready": False, "init_started": False, "disabled_until": 0.0, "last_error": None,
+             "migrated_keys": 0, "migrated_stats": 0, "connected_at": None}
+_pymysql = None
+_pymysql_lock = threading.Lock()
+
+
+def _get_pymysql():
+    global _pymysql
+    if _pymysql is not None:
+        return _pymysql
+    with _pymysql_lock:
+        if _pymysql is not None:
+            return _pymysql
+        try:
+            import pymysql as _pm
+        except ImportError:
+            import subprocess, sys
+            print("PyMySQL not found, installing into runtime...", flush=True)
+            for extra in ([], ["--user"], ["--break-system-packages"]):
+                try:
+                    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "PyMySQL"] + extra,
+                                          timeout=180)
+                    break
+                except Exception as e:
+                    print("pip PyMySQL attempt failed:", repr(e)[:120], flush=True)
+            import importlib, site
+            importlib.invalidate_caches()
+            try:
+                site.main()
+            except Exception:
+                pass
+            import pymysql as _pm
+        _pymysql = _pm
+        return _pm
+
+
+DB_DDL = [
+    """CREATE TABLE IF NOT EXISTS users (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        username VARCHAR(64) NOT NULL UNIQUE,
+        password_hash VARCHAR(200) NOT NULL,
+        created_at INT NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS sessions (
+        token_hash CHAR(64) PRIMARY KEY,
+        user_id INT NOT NULL,
+        created_at INT NOT NULL,
+        expires_at INT NOT NULL,
+        KEY idx_sessions_user (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS user_settings (
+        owner_key VARCHAR(80) PRIMARY KEY,
+        settings_json MEDIUMTEXT NOT NULL,
+        updated_at INT NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS api_keys (
+        key_hash CHAR(64) PRIMARY KEY,
+        user_id INT NULL,
+        prefix VARCHAR(40) NOT NULL,
+        note VARCHAR(120) NOT NULL DEFAULT '',
+        created_at INT NOT NULL,
+        calls INT NOT NULL DEFAULT 0,
+        last_used INT NOT NULL DEFAULT 0,
+        revoked TINYINT NOT NULL DEFAULT 0,
+        KEY idx_api_keys_user (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS usage_stats (
+        key_hash CHAR(64) PRIMARY KEY,
+        model_calls BIGINT NOT NULL DEFAULT 0,
+        total_tokens BIGINT NOT NULL DEFAULT 0,
+        completed_tasks BIGINT NOT NULL DEFAULT 0,
+        created_at INT NOT NULL DEFAULT 0,
+        last_used INT NOT NULL DEFAULT 0
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    """CREATE TABLE IF NOT EXISTS _eea_meta (
+        k VARCHAR(64) PRIMARY KEY,
+        v VARCHAR(255) NOT NULL DEFAULT ''
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+]
+
+
+class DbUnavailable(Exception):
+    pass
+
+
+def _db_conn(force_new=False):
+    pm = _get_pymysql()
+    now = time.time()
+    if not force_new and time.time() < _DB_STATE["disabled_until"]:
+        raise DbUnavailable("circuit breaker open")
+    c = getattr(_DB_TLS, "conn", None) if not force_new else None
+    if c is not None:
+        try:
+            c.ping(reconnect=True)
+            return c
+        except Exception:
+            try:
+                c.close()
+            except Exception:
+                pass
+            _DB_TLS.conn = None
+    try:
+        c = pm.connect(host=DB_CFG["host"], port=DB_CFG["port"], user=DB_CFG["user"],
+                       password=DB_CFG["password"], database=DB_CFG["database"],
+                       charset="utf8mb4", autocommit=True, connect_timeout=4,
+                       read_timeout=6, write_timeout=6, cursorclass=pm.cursors.DictCursor)
+        _DB_TLS.conn = c
+        _DB_STATE["disabled_until"] = 0.0
+        return c
+    except Exception as e:
+        _DB_STATE["last_error"] = (type(e).__name__ + ": " + str(e)[:120])[:140]
+        raise
+
+
+def _db_run(sql, args=(), fetch=None, many=None):
+    """Run one SQL statement. IntegrityError propagates without tripping breaker."""
+    pm = _get_pymysql()
+    last_err = None
+    for attempt in (0, 1):
+        try:
+            c = _db_conn(force_new=(attempt == 1))
+            cur = c.cursor()
+            try:
+                if many is not None:
+                    cur.executemany(sql, many)
+                    return cur.rowcount
+                cur.execute(sql, args)
+                if fetch == "one":
+                    return cur.fetchone()
+                if fetch == "all":
+                    return cur.fetchall()
+                return cur.rowcount
+            finally:
+                cur.close()
+        except Exception as e:
+            last_err = e
+            is_integrity = isinstance(e, getattr(getattr(pm, "err", None), "IntegrityError", ()))
+            try:
+                if getattr(_DB_TLS, "conn", None) is not None:
+                    _DB_TLS.conn.close()
+            except Exception:
+                pass
+            _DB_TLS.conn = None
+            if is_integrity:
+                raise
+            _DB_STATE["last_error"] = (type(e).__name__ + ": " + str(e)[:120])[:140]
+            if attempt == 1:
+                _DB_STATE["disabled_until"] = time.time() + 20
+                raise DbUnavailable(str(e)[:140]) from e
+    raise DbUnavailable(str(last_err)[:140])
+
+
+def db_ready() -> bool:
+    return bool(DB_ENABLED and _DB_STATE["ready"] and time.time() >= _DB_STATE["disabled_until"])
+
+
+def db_health() -> dict:
+    return {"enabled": DB_ENABLED, "connected": db_ready(),
+            "host": DB_CFG["host"] if DB_ENABLED else None,
+            "port": DB_CFG["port"] if DB_ENABLED else None,
+            "migrated_keys": _DB_STATE["migrated_keys"],
+            "migrated_stats": _DB_STATE["migrated_stats"],
+            "last_error": None if db_ready() else _DB_STATE["last_error"]}
+
+
+def migrate_local_to_db() -> tuple:
+    """Idempotently push local keys.json and user_stats.json into MariaDB.
+
+    Uses GREATEST() on numeric counters and never overwrites revoked flags, so running
+    on every startup/redeploy NEVER double-counts usage and NEVER un-revokes a key.
+    """
+    nk = ns = 0
+    keys = load_keys()
+    rows = []
+    now = int(time.time())
+    for kh, v in keys.items():
+        if not isinstance(v, dict) or not kh:
+            continue
+        rows.append((kh[:64], None, str(v.get("prefix") or kh[:12])[:40], str(v.get("note") or "")[:120],
+                     int(v.get("created_at") or now), int(v.get("calls") or 0), int(v.get("last_used") or 0)))
+    for i in range(0, len(rows), 200):
+        chunk = rows[i:i + 200]
+        _db_run("""INSERT INTO api_keys (key_hash, user_id, prefix, note, created_at, calls, last_used, revoked)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,0)
+                   ON DUPLICATE KEY UPDATE calls=GREATEST(calls, VALUES(calls)),
+                       last_used=GREATEST(last_used, VALUES(last_used))""", many=chunk)
+        nk += len(chunk)
+    stats = load_stats()
+    srows = []
+    for kh, r in stats.items():
+        if not isinstance(r, dict) or not kh:
+            continue
+        srows.append((kh[:64], int(r.get("model_calls") or 0), int(r.get("total_tokens") or 0),
+                      int(r.get("completed_tasks") or 0), int(r.get("created_at") or now),
+                      int(r.get("last_used") or 0)))
+    for i in range(0, len(srows), 200):
+        chunk = srows[i:i + 200]
+        _db_run("""INSERT INTO usage_stats (key_hash, model_calls, total_tokens, completed_tasks, created_at, last_used)
+                   VALUES (%s,%s,%s,%s,%s,%s)
+                   ON DUPLICATE KEY UPDATE model_calls=GREATEST(model_calls, VALUES(model_calls)),
+                       total_tokens=GREATEST(total_tokens, VALUES(total_tokens)),
+                       completed_tasks=GREATEST(completed_tasks, VALUES(completed_tasks)),
+                       last_used=GREATEST(last_used, VALUES(last_used))""", many=srows)
+        ns += len(srows)
+    _DB_STATE["migrated_keys"] = nk
+    _DB_STATE["migrated_stats"] = ns
+    _DB_STATE["last_local_import"] = now
+    return nk, ns
+
+
+def ensure_db() -> bool:
+    if not DB_ENABLED:
+        return False
+    try:
+        for ddl in DB_DDL:
+            _db_run(ddl)
+        nk, ns = migrate_local_to_db()
+        _DB_STATE["ready"] = True
+        _DB_STATE["connected_at"] = time.time()
+        _DB_STATE["disabled_until"] = 0.0
+        _DB_STATE["last_error"] = None
+        print(f"[DB] MariaDB connected {DB_CFG['host']}:{DB_CFG['port']}/{DB_CFG['database']} "
+              f"(tables ok, synced local keys={nk} stats={ns})", flush=True)
+        return True
+    except Exception as e:
+        _DB_STATE["ready"] = False
+        _DB_STATE["last_error"] = (type(e).__name__ + ": " + str(e)[:120])[:140]
+        print("[DB] unavailable, using local JSON fallback:", _DB_STATE["last_error"], flush=True)
+        return False
+
+
+def ensure_db_async(force=False):
+    if not DB_ENABLED:
+        if not getattr(_DB_STATE, "disabled_logged", False):
+            _DB_STATE["disabled_logged"] = True
+            missing = [k for k in ("DB_USER", "DB_PASSWORD", "DB_NAME") if not DB_CFG[{"DB_USER":"user","DB_PASSWORD":"password","DB_NAME":"database"}[k]]]
+            print(f"[DB] cloud DB inactive (missing {missing} in .env / env); using local keys.json & user_stats.json", flush=True)
+        return
+    if force or not _DB_STATE["init_started"]:
+        _DB_STATE["init_started"] = True
+        threading.Thread(target=ensure_db, name="eea-db-init", daemon=True).start()
+    elif not db_ready() and time.time() >= _DB_STATE["disabled_until"]:
+        # periodic background heal (at most every ~20s per process via last_attempt)
+        last = _DB_STATE.get("heal_attempt", 0)
+        if time.time() - last > 20:
+            _DB_STATE["heal_attempt"] = time.time()
+            threading.Thread(target=ensure_db, name="eea-db-heal", daemon=True).start()
+
+
+def _hash_password(pw: str) -> str:
+    salt = secrets.token_hex(16)
+    h = hashlib.scrypt(pw.encode("utf-8"), salt=salt.encode("ascii"), n=16384, r=8, p=1, dklen=32).hex()
+    return f"{salt}${h}"
+
+
+def _verify_password(pw: str, stored: str) -> bool:
+    try:
+        salt, h = stored.split("$", 1)
+        cand = hashlib.scrypt(pw.encode("utf-8"), salt=salt.encode("ascii"), n=16384, r=8, p=1, dklen=32).hex()
+        return secrets.compare_digest(cand, h)
+    except Exception:
+        return False
+
+
+_AUTH_FAILS = {}
+
+
+def _auth_rate_ok(ip: str) -> bool:
+    now = time.time()
+    lst = [t for t in _AUTH_FAILS.get(ip, []) if now - t < 60]
+    _AUTH_FAILS[ip] = lst
+    return len(lst) < 12
+
+
+def _auth_rate_fail(ip: str) -> None:
+    _AUTH_FAILS.setdefault(ip, []).append(time.time())
+
+
+def _clean_settings(d) -> dict:
+    if not isinstance(d, dict):
+        return {}
+    out = {}
+    if d.get("theme") in ("dark", "light", "auto"):
+        out["theme"] = d["theme"]
+    if d.get("lang") in ("auto", "zh", "en"):
+        out["lang"] = d["lang"]
+    if "think_open" in d:
+        v = d["think_open"]
+        out["think_open"] = "1" if v is True or str(v) == "1" else "0"
+    if isinstance(d.get("username"), str):
+        out["username"] = d["username"].strip()[:24]
+    if isinstance(d.get("model_id"), str) and re.fullmatch(r"[A-Za-z0-9._-]{1,32}", d["model_id"]):
+        out["model_id"] = d["model_id"]
+    return out
+
+
+def _get_settings_row(owner_key: str) -> dict:
+    r = _db_run("SELECT settings_json FROM user_settings WHERE owner_key=%s", (owner_key,), fetch="one")
+    if not r:
+        return {}
+    try:
+        return json.loads(r["settings_json"])
+    except Exception:
+        return {}
+
+
+def _save_settings_row(owner_key: str, s: dict) -> None:
+    _db_run("""INSERT INTO user_settings (owner_key, settings_json, updated_at) VALUES (%s,%s,%s)
+               ON DUPLICATE KEY UPDATE settings_json=VALUES(settings_json), updated_at=VALUES(updated_at)""",
+            (owner_key, json.dumps(s, ensure_ascii=False), int(time.time())))
+
+
+def _session_user_from_cookie(cookie_header: str):
+    if not cookie_header or not db_ready():
+        return None
+    tok = ""
+    for part in cookie_header.split(";"):
+        k, _, v = part.strip().partition("=")
+        if k == "eea_session":
+            tok = v.strip()
+            break
+    if not tok:
+        return None
+    r = _db_run("""SELECT u.id, u.username FROM sessions s JOIN users u ON u.id=s.user_id
+                   WHERE s.token_hash=%s AND s.expires_at>%s""",
+                (sha(tok), int(time.time())), fetch="one")
+    return dict(r) if r else None
+
+
+def _new_session_row(user_id: int) -> str:
+    tok = secrets.token_urlsafe(32)
+    now = int(time.time())
+    _db_run("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (%s,%s,%s,%s)",
+            (sha(tok), user_id, now, now + 30 * 86400))
+    return tok
+
+
+def _session_cookie_header(tok: str, max_age=2592000, secure=False) -> str:
+    c = f"eea_session={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+    if secure:
+        c += "; Secure"
+    return ("Set-Cookie", c)
+
+
+def _create_bound_key(user_id=None, note=""):
+    """Create a sk-eea key without touching inference lock; mirror to local JSON."""
+    key = "sk-eea-" + secrets.token_hex(18)
+    kh = sha(key)
+    rec = {"prefix": key[:14] + "...", "note": (note or "")[:60], "created_at": int(time.time()),
+           "calls": 0, "last_used": 0}
+    with _stats_lock:
+        try:
+            ks = load_keys()
+            ks[kh] = rec
+            save_keys(ks)
+        except Exception:
+            pass
+    if db_ready():
+        _db_run("""INSERT INTO api_keys (key_hash, user_id, prefix, note, created_at, calls, last_used, revoked)
+                   VALUES (%s,%s,%s,%s,%s,0,0,0)
+                   ON DUPLICATE KEY UPDATE user_id=COALESCE(user_id, VALUES(user_id)), revoked=0""",
+                (kh, user_id, rec["prefix"], rec["note"], rec["created_at"]))
+    return key
+
+
 
 class ClientGone(Exception):
     pass
@@ -122,7 +540,15 @@ def issue_key(note: str = "") -> str:
         keys[sha(key)] = {"prefix": key[:14] + "...", "note": note[:60], "created_at": int(now), "calls": 0, "last_used": 0}
         save_keys(keys)
         _last_issue = now
-        return key
+    if db_ready():
+        try:
+            _db_run("""INSERT INTO api_keys (key_hash, user_id, prefix, note, created_at, calls, last_used, revoked)
+                       VALUES (%s,NULL,%s,%s,%s,0,0,0)
+                       ON DUPLICATE KEY UPDATE note=VALUES(note)""",
+                    (sha(key), key[:14] + "...", note[:120], int(time.time())))
+        except Exception as e:
+            print("[DB] issue_key mirror failed:", repr(e)[:100], flush=True)
+    return key
 
 
 def valid_key(key: str) -> bool:
@@ -131,6 +557,24 @@ def valid_key(key: str) -> bool:
     if not key.startswith("sk-eea-"):
         return False
     h = sha(key)
+    if db_ready():
+        try:
+            row = _db_run("SELECT revoked FROM api_keys WHERE key_hash=%s", (h,), fetch="one")
+            if row is not None:
+                if int(row.get("revoked") or 0):
+                    return False
+                _db_run("UPDATE api_keys SET calls=calls+1, last_used=%s WHERE key_hash=%s", (int(time.time()), h))
+                return True
+            if h in load_keys():
+                try:
+                    _db_run("""INSERT IGNORE INTO api_keys (key_hash, prefix, note, created_at, calls, last_used, revoked)
+                               VALUES (%s,%s,'',%s,0,0,0)""", (h, key[:14] + "...", int(time.time())))
+                except Exception:
+                    pass
+                return True
+            return False
+        except Exception as e:
+            print("[DB] valid_key fallback to local:", repr(e)[:90], flush=True)
     keys = load_keys()
     if h not in keys:
         return False
@@ -149,7 +593,16 @@ def is_known_key(key: str) -> bool:
         return True
     if not key.startswith("sk-eea-"):
         return False
-    return sha(key) in load_keys()
+    h = sha(key)
+    if db_ready():
+        try:
+            row = _db_run("SELECT revoked FROM api_keys WHERE key_hash=%s", (h,), fetch="one")
+            if row is not None:
+                return not int(row.get("revoked") or 0)
+            return h in load_keys()
+        except Exception:
+            pass
+    return h in load_keys()
 
 
 def load_stats() -> dict:
@@ -173,25 +626,48 @@ def record_usage(key: str, final) -> None:
     if not key:
         return
     h = sha(key)
+    u = (final or {}).get("usage") or {}
+    tok_delta = int(u.get("promptTokens", 0) or 0) + int(u.get("generatedTokens", 0) or 0)
+    task_delta = 1 if final else 0
+    now_i = int(time.time())
     with _stats_lock:
-        d = load_stats()
-        rec = d.get(h) or {"model_calls": 0, "total_tokens": 0, "completed_tasks": 0, "created_at": int(time.time())}
-        rec["model_calls"] = int(rec.get("model_calls", 0)) + 1
-        u = (final or {}).get("usage") or {}
-        rec["total_tokens"] = (int(rec.get("total_tokens", 0))
-                               + int(u.get("promptTokens", 0) or 0)
-                               + int(u.get("generatedTokens", 0) or 0))
-        if final:
-            rec["completed_tasks"] = int(rec.get("completed_tasks", 0)) + 1
-        rec["last_used"] = int(time.time())
-        d[h] = rec
-        _save_stats(d)
+        try:
+            d = load_stats()
+            rec = d.get(h) or {"model_calls": 0, "total_tokens": 0, "completed_tasks": 0, "created_at": now_i}
+            rec["model_calls"] = int(rec.get("model_calls", 0)) + 1
+            rec["total_tokens"] = int(rec.get("total_tokens", 0)) + tok_delta
+            rec["completed_tasks"] = int(rec.get("completed_tasks", 0)) + task_delta
+            rec["last_used"] = now_i
+            d[h] = rec
+            _save_stats(d)
+        except Exception as e:
+            print("[usage] local stats write skipped:", repr(e)[:90], flush=True)
+    if db_ready():
+        try:
+            _db_run("""INSERT INTO usage_stats (key_hash, model_calls, total_tokens, completed_tasks, created_at, last_used)
+                       VALUES (%s,1,%s,%s,%s,%s)
+                       ON DUPLICATE KEY UPDATE model_calls=model_calls+1,
+                           total_tokens=total_tokens+VALUES(total_tokens),
+                           completed_tasks=completed_tasks+VALUES(completed_tasks),
+                           last_used=VALUES(last_used)""",
+                    (h, tok_delta, task_delta, now_i, now_i))
+        except Exception as e:
+            print("[DB] record_usage failed (local saved):", repr(e)[:90], flush=True)
 
 
 def account_info(key: str) -> dict:
     h = sha(key)
-    with _stats_lock:
-        rec = load_stats().get(h) or {}
+    rec = {}
+    if db_ready():
+        try:
+            r = _db_run("SELECT model_calls, total_tokens, completed_tasks, last_used FROM usage_stats WHERE key_hash=%s",
+                        (h,), fetch="one")
+            rec = dict(r) if r else {}
+        except Exception:
+            rec = {}
+    if not rec:
+        with _stats_lock:
+            rec = load_stats().get(h) or {}
     is_adm = bool(ADMIN_KEY and key == ADMIN_KEY)
     prefix = "admin-key" if is_adm else (key[:10] + "…" + key[-4:] if len(key) > 16 else key)
     return {
@@ -954,6 +1430,7 @@ def list_models() -> dict:
 
 def init():
     global _session, _sp, _loaded_model_id, _active_model_id
+    ensure_db_async()
     _cat0 = catalog()
     if _active_model_id not in _cat0:
         _fb = "95m-v2" if "95m-v2" in _cat0 else sorted(_cat0.keys())[0]
@@ -1764,7 +2241,7 @@ html[data-theme="light"] .klist{color:#475467}
 <div class="modal-mask" id="settingsModal">
   <div class="modal">
     <h3>设置</h3>
-    <p>个人偏好保存在当前浏览器中，保存后立即生效。</p>
+    <p>保存后立即生效；登录云端账号或持有 API Key 时会自动同步到数据库。</p>
     <label style="font-size:12px;color:var(--muted)">用户名字（昵称）</label>
     <input id="setUsername" type="text" placeholder="输入你的名字" maxlength="24">
     <label style="font-size:12px;color:var(--muted);display:block;margin-top:4px">语言</label>
@@ -1792,6 +2269,24 @@ html[data-theme="light"] .klist{color:#475467}
   <div class="modal">
     <h3>用户信息</h3>
     <p>用量按当前使用的 API Key 在服务端统计，重启服务后仍保留。</p>
+    <div style="border:1px solid var(--border);border-radius:9px;padding:12px;margin-bottom:12px">
+      <div style="font-size:12px;font-weight:600;margin-bottom:6px">云端账号（跨设备同步设置与 Key）</div>
+      <div id="cloudLoggedOut">
+        <div style="display:flex;gap:8px;margin-bottom:8px">
+          <input id="cloudUserIn" type="text" placeholder="用户名（2-32位）" autocomplete="username" style="flex:1">
+          <input id="cloudPassIn" type="password" placeholder="密码（至少6位）" autocomplete="current-password" style="flex:1">
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn sm" id="cloudLoginBtn">登录</button>
+          <button class="btn ghost sm" id="cloudRegBtn">注册并同步</button>
+        </div>
+      </div>
+      <div id="cloudLoggedIn" style="display:none;align-items:center;justify-content:space-between;gap:8px">
+        <span style="font-size:13px">已登录云端账号：<b id="cloudUserLabel"></b></span>
+        <button class="btn ghost sm" id="cloudLogoutBtn">退出</button>
+      </div>
+      <div id="cloudAuthNote" style="font-size:11.5px;color:var(--muted);margin-top:8px;line-height:1.5">首次登录/注册会自动把本机设置与当前 Key 上传合并到数据库。</div>
+    </div>
     <label style="font-size:12px;color:var(--muted)">用户名字</label>
     <div style="display:flex;gap:8px;align-items:flex-start">
       <input id="uiUsername" type="text" maxlength="24" style="flex:1">
@@ -2269,7 +2764,7 @@ function getUserName(){
   return k?("用户-"+(k.length>4?k.slice(-4):k)):"未登录";
 }
 function refreshAccountUI(){
-  const n=getUserName(), logged=!!getKey();
+  const cu=window._cloudUser||null, n=cu||getUserName(), logged=!!(cu||getKey());
   $("sideAccName").textContent=logged?n:T("账户","Account");
   $("sideAvatar").textContent=logged?n.slice(0,1).toUpperCase():T("访","G");
   $("accMenuUser").textContent=logged?(n+(getLang()==="en"?" · Signed in":" · 已登录")):T("未登录（请先设置 API Key）","Not signed in (set an API Key first)");
@@ -2312,7 +2807,7 @@ async function refreshUserStats(){
   }catch(e){$("uiStatus").textContent=T("查询失败","Query failed");}
 }
 
-const I18N_ZH={
+const I18N_ZH={"云端账号（跨设备同步设置与 Key）":"Cloud account (sync settings & keys)",
   "综合得分":"Overall score","默认模型":"Default","快速模型":"Fast","旧版对照":"Legacy",
   "失败重试":"Retry","适用场景":"Best for",
   "固定测评榜单：同题同管线留出 96 题（中文真题 20 · 英文留出 20 · GSM8K 20 · 工具失败重试 24 · Confirm 12）。综合得分 = 五项得分之和 ÷ 5。":"Fixed held-out benchmark of 96 problems on the same pipeline (CN 20 · EN 20 · GSM8K 20 · retry 24 · Confirm 12). Overall score = mean of the 5 items.",
@@ -2458,6 +2953,8 @@ function applyLang(){
   $("amUserInfo").onclick=()=>{closeAccountMenu();openUserInfo();};
   $("amLogout").onclick=()=>{
     closeAccountMenu();
+    window._cloudUser=null;
+    try{fetch("/ui/auth/logout",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).catch(()=>{});}catch(e){}
     localStorage.removeItem("eea_key"); localStorage.removeItem("eea_username");
     refreshKeyShort(); refreshAccountUI();
     openKey();
@@ -2473,6 +2970,7 @@ function applyLang(){
     localStorage.setItem("eea_lang",$("setLang").value);
     applyTheme($("setTheme").value);
     applyLang(); refreshAccountUI(); $("settingsModal").classList.remove("show");
+    if(typeof cloudSyncSettings==="function")cloudSyncSettings(true);
   };
   $("clearSessBtn").onclick=()=>{
     if(confirm(T("确定清空本浏览器保存的全部会话记录吗？此操作不可恢复。","Clear all chat history stored in this browser? This cannot be undone."))){
@@ -2487,13 +2985,270 @@ function applyLang(){
     const v=$("uiUsername").value.trim();
     if(v)localStorage.setItem("eea_username",v); else localStorage.removeItem("eea_username");
     refreshAccountUI(); $("uiUsername").value=getUserName();
+    if(typeof cloudSyncSettings==="function")cloudSyncSettings(true);
   };
 })();
+
+window._cloudUser=null;
+function cloudCollectSettings(){
+  return {
+    theme: localStorage.getItem("eea_theme")||"dark",
+    lang: getLangPref(),
+    think_open: thinkOpenPref()?"1":"0",
+    username: localStorage.getItem("eea_username")||"",
+    model_id: ($("modelSel")&&$("modelSel").value)||""
+  };
+}
+function cloudApplySettings(s){
+  if(!s||typeof s!=="object")return;
+  try{
+    if(s.theme){localStorage.setItem("eea_theme",s.theme);applyTheme(s.theme);}
+    if(s.lang){localStorage.setItem("eea_lang",s.lang);applyLang();}
+    if(s.think_open!=null)localStorage.setItem("eea_think_open",String(s.think_open)==="1"?"1":"0");
+    if(typeof s.username==="string"&&s.username)localStorage.setItem("eea_username",s.username);
+    if(s.model_id&&$("modelSel")){const has=Array.from($("modelSel").options).some(o=>o.value===s.model_id);if(has)$("modelSel").value=s.model_id;}
+  }catch(e){}
+}
+function _authHeaders(){
+  const h={"Content-Type":"application/json"};
+  const k=getKey(); if(k)h["Authorization"]="Bearer "+k;
+  return h;
+}
+async function cloudSyncSettings(pushOnly){
+  const body={settings:cloudCollectSettings()};
+  try{
+    const r=await fetch("/ui/settings/sync",{method:"POST",headers:_authHeaders(),body:JSON.stringify(body)});
+    const d=await r.json();
+    if(d.ok&&d.synced&&d.settings&&!pushOnly)cloudApplySettings(d.settings);
+  }catch(e){}
+}
+function refreshCloudAuthBox(){
+  if(!$("cloudLoggedOut"))return;
+  const u=window._cloudUser;
+  $("cloudLoggedOut").style.display=u?"none":"block";
+  $("cloudLoggedIn").style.display=u?"flex":"none";
+  if(u)$("cloudUserLabel").textContent=u;
+}
+async function refreshCloudMe(){
+  try{
+    const r=await fetch("/ui/auth/me",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+    const d=await r.json();
+    window._cloudUser=d.user?d.user.username:null;
+    if(d.user&&d.settings)cloudApplySettings(d.settings);
+    refreshAccountUI(); refreshCloudAuthBox();
+    return d;
+  }catch(e){return null;}
+}
+async function cloudAuthSubmit(mode){
+  const username=$("cloudUserIn").value.trim(), password=$("cloudPassIn").value;
+  $("cloudAuthNote").textContent="处理中…";
+  try{
+    const r=await fetch("/ui/auth/"+mode,{method:"POST",headers:_authHeaders(),
+      body:JSON.stringify({username,password,key:getKey(),settings:cloudCollectSettings()})});
+    const d=await r.json();
+    if(!r.ok){$("cloudAuthNote").textContent=d.error||"操作失败";return;}
+    window._cloudUser=d.username||username;
+    if(d.api_key){localStorage.setItem("eea_key",d.api_key);refreshKeyShort();}
+    if(d.settings)cloudApplySettings(d.settings);
+    refreshAccountUI(); refreshCloudAuthBox(); refreshUserStats();
+    $("cloudPassIn").value="";
+    $("cloudAuthNote").textContent=T("已登录云端账号，本机设置与 Key 已同步到数据库。","Signed in; local settings and API key synced to cloud DB.");
+  }catch(e){$("cloudAuthNote").textContent="网络错误，请重试";}
+}
+$("cloudLoginBtn").onclick=()=>cloudAuthSubmit("login");
+$("cloudRegBtn").onclick=()=>cloudAuthSubmit("register");
+$("cloudPassIn").onkeydown=e=>{if(e.key==="Enter")cloudAuthSubmit("login");};
+$("cloudLogoutBtn").onclick=async()=>{
+  try{await fetch("/ui/auth/logout",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});}catch(e){}
+  window._cloudUser=null; refreshCloudAuthBox(); refreshAccountUI();
+  $("cloudAuthNote").textContent=T("已退出云端账号（本浏览器 API Key 保留）。","Signed out of cloud account (local API key kept).");
+};
 
 applyTheme(localStorage.getItem("eea_theme")||"dark");
 applyLang();
 refreshKeyShort(); refreshAccountUI(); renderSess(); renderChat(); loadModels();
+refreshCloudMe().then(()=>cloudSyncSettings(false));
 </script></body></html>"""
+
+
+def _handle_account_routes(h, path: str) -> bool:
+    """Handle cloud account & settings sync routes. Returns True if response was sent."""
+    if path not in ("/ui/auth/register", "/ui/auth/login", "/ui/auth/logout", "/ui/auth/me", "/ui/settings/sync"):
+        return False
+    body = h._read_json() or {}
+    ip = h.client_address[0] if h.client_address else "unknown"
+    secure = "https" in (h.headers.get("X-Forwarded-Proto", "") or "").lower()
+    cookie_hdr = h.headers.get("Cookie", "")
+    bearer = h._bearer()
+
+    if path == "/ui/auth/logout":
+        if db_ready() and cookie_hdr:
+            for part in cookie_hdr.split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == "eea_session" and v:
+                    try:
+                        _db_run("DELETE FROM sessions WHERE token_hash=%s", (sha(v.strip()),))
+                    except Exception:
+                        pass
+        h._send(200, {"ok": True}, extra_headers=[_session_cookie_header("", max_age=0, secure=secure)])
+        return True
+
+    if not db_ready():
+        # For read-only endpoints, degrade gracefully instead of hard 503 when not needed
+        if path == "/ui/settings/sync":
+            h._send(200, {"ok": True, "synced": False, "reason": "db_not_ready"})
+            return True
+        if path == "/ui/auth/me":
+            h._send(200, {"ok": True, "db": {"enabled": DB_ENABLED, "connected": False}, "user": None, "settings": None})
+            return True
+        ensure_db_async()
+        h._send(503, {"error": "云端数据库未连接：请确认 .env 中有 DB_USER、DB_NAME、DB_PASSWORD 并已重部署（可在 /health 查看 db 状态）"})
+        return True
+
+    try:
+        user = _session_user_from_cookie(cookie_hdr)
+    except Exception:
+        user = None
+
+    if path == "/ui/auth/me":
+        settings = None
+        if user:
+            try:
+                settings = _get_settings_row(f"u:{user['id']}") or None
+            except Exception:
+                settings = None
+        elif bearer and is_known_key(bearer):
+            try:
+                settings = _get_settings_row(f"k:{sha(bearer)}") or None
+            except Exception:
+                settings = None
+        h._send(200, {"ok": True, "db": {"enabled": DB_ENABLED, "connected": True},
+                      "user": user, "settings": settings})
+        return True
+
+    if path == "/ui/settings/sync":
+        owner_key = None
+        if user:
+            owner_key = f"u:{user['id']}"
+        elif bearer and is_known_key(bearer):
+            owner_key = f"k:{sha(bearer)}"
+        if not owner_key:
+            h._send(200, {"ok": True, "synced": False})
+            return True
+        clean = _clean_settings(body.get("settings"))
+        try:
+            row = _db_run("SELECT settings_json FROM user_settings WHERE owner_key=%s", (owner_key,), fetch="one")
+            if row is None:
+                _save_settings_row(owner_key, clean)
+                h._send(200, {"ok": True, "synced": True, "settings": clean, "source": "uploaded_local"})
+            else:
+                try:
+                    stored = json.loads(row["settings_json"]) or {}
+                except Exception:
+                    stored = {}
+                merged = dict(clean)
+                merged.update(stored)
+                _save_settings_row(owner_key, merged)
+                h._send(200, {"ok": True, "synced": True, "settings": merged, "source": "cloud"})
+        except Exception as e:
+            h._send(200, {"ok": True, "synced": False})
+        return True
+
+    if path == "/ui/auth/register":
+        if not _auth_rate_ok(ip):
+            h._send(429, {"error": "尝试过于频繁，请 1 分钟后再试"})
+            return True
+        username = str(body.get("username") or "").strip()
+        password = str(body.get("password") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_\-\u4e00-\u9fa5]{2,32}", username):
+            h._send(400, {"error": "用户名需为 2-32 位字母、数字、下划线或中文"})
+            return True
+        if len(password) < 6 or len(password) > 128:
+            h._send(400, {"error": "密码长度需为 6-128 位"})
+            return True
+        try:
+            cur_uid = None
+            try:
+                res = _db_run("INSERT INTO users (username, password_hash, created_at) VALUES (%s,%s,%s)",
+                              (username, _hash_password(password), int(time.time())))
+            except Exception as e:
+                pm = _get_pymysql()
+                if isinstance(e, getattr(getattr(pm, "err", None), "IntegrityError", ())):
+                    _auth_rate_fail(ip)
+                    h._send(409, {"error": "用户名已被注册，可直接登录"})
+                else:
+                    h._send(503, {"error": "数据库暂时不可用，请稍后重试"})
+                return True
+            row = _db_run("SELECT id FROM users WHERE username=%s", (username,), fetch="one")
+            uid = int(row["id"])
+        except Exception as e:
+            h._send(500, {"error": "创建账户失败: " + type(e).__name__})
+            return True
+
+        clean_s = _clean_settings(body.get("settings"))
+        # Bind existing valid key, or issue a new bound key for this account
+        in_key = str(body.get("key") or bearer or "")
+        api_key = None
+        try:
+            if in_key.startswith("sk-eea-") and is_known_key(in_key):
+                api_key = in_key
+                _db_run("UPDATE api_keys SET user_id=%s WHERE key_hash=%s", (uid, sha(api_key)))
+            else:
+                api_key = _create_bound_key(user_id=uid, note=username)
+            _save_settings_row(f"u:{uid}", clean_s)
+            if api_key:
+                _save_settings_row(f"k:{sha(api_key)}", clean_s)
+        except Exception as e:
+            h._send(500, {"error": "初始化 Key/设置失败: " + type(e).__name__})
+            return True
+
+        tok = _new_session_row(uid)
+        h._send(200, {"ok": True, "user_id": uid, "username": username, "api_key": api_key, "settings": clean_s},
+                extra_headers=[_session_cookie_header(tok, secure=secure)])
+        return True
+
+    if path == "/ui/auth/login":
+        if not _auth_rate_ok(ip):
+            h._send(429, {"error": "尝试过于频繁，请 1 分钟后再试"})
+            return True
+        username = str(body.get("username") or "").strip()
+        password = str(body.get("password") or "")
+        row = _db_run("SELECT id, username, password_hash FROM users WHERE username=%s", (username,), fetch="one")
+        ok_pw = _verify_password(password, row["password_hash"]) if row else (
+            _hash_password(password) and False)
+        if not row or not ok_pw:
+            _auth_rate_fail(ip)
+            h._send(401, {"error": "用户名或密码错误"})
+            return True
+        uid = int(row["id"])
+        in_key = str(body.get("key") or bearer or "")
+        api_key = None
+        try:
+            if in_key.startswith("sk-eea-") and is_known_key(in_key):
+                api_key = in_key
+                _db_run("UPDATE api_keys SET user_id=%s WHERE key_hash=%s", (uid, sha(api_key)))
+            else:
+                api_key = _create_bound_key(user_id=uid, note=username)
+            clean_s = _clean_settings(body.get("settings"))
+            stored = _get_settings_row(f"u:{uid}")
+            if not stored and in_key.startswith("sk-eea-") and is_known_key(in_key):
+                try:
+                    stored = _get_settings_row(f"k:{sha(in_key)}")
+                except Exception:
+                    stored = {}
+            merged = dict(clean_s)
+            merged.update(stored or {})
+            _save_settings_row(f"u:{uid}", merged)
+            if api_key:
+                _save_settings_row(f"k:{sha(api_key)}", merged)
+        except Exception:
+            merged = {}
+        tok = _new_session_row(uid)
+        h._send(200, {"ok": True, "user_id": uid, "username": row["username"], "api_key": api_key, "settings": merged},
+                extra_headers=[_session_cookie_header(tok, secure=secure)])
+        return True
+
+    return False
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2502,7 +3257,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print(fmt % args, flush=True)
 
-    def _send(self, code, obj):
+    def _send(self, code, obj, extra_headers=None):
         import gzip
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         use_gz = len(body) > 256 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
@@ -2514,6 +3269,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Vary", "Accept-Encoding")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
+        for hk, hv in (extra_headers or []):
+            self.send_header(hk, hv)
         self.end_headers()
         self.wfile.write(body)
 
@@ -2542,12 +3299,41 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _read_json(self):
+    def _read_body(self):
+        if getattr(self, "_body_fully_read", False):
+            return getattr(self, "_body_cache", b"")
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if length <= 0 or length > 16384:
+        except Exception:
+            length = 0
+        self._body_fully_read = True
+        if length <= 0:
+            self._body_cache = b""
+        elif length > 262144:
+            self._body_cache = b""
+            self.close_connection = True
+        else:
+            self._body_cache = self.rfile.read(length)
+        return self._body_cache
+
+    def _drain_body(self):
+        if getattr(self, "_body_fully_read", False):
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except Exception:
+            length = 0
+        if 0 < length <= 262144:
+            self.rfile.read(length)
+        self._body_fully_read = True
+
+    def _read_json(self):
+        try:
+            b = self._read_body()
+            if not b:
                 return {}
-            return json.loads(self.rfile.read(length).decode("utf-8"))
+            d = json.loads(b.decode("utf-8"))
+            return d if isinstance(d, (dict, list)) else {}
         except Exception:
             return {}
 
@@ -2562,7 +3348,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send_html(HTML_PAGE)
         elif self.path == "/health":
             self._send(200, {"ok": True, "rss_mb": rss_mb(), "active_model": _active_model_id,
-                             "loaded_model": _loaded_model_id})
+                             "loaded_model": _loaded_model_id,
+                             "db": {"enabled": DB_ENABLED, "connected": db_ready(),
+                                    "migrated_keys": _DB_STATE["migrated_keys"]}})
         elif self.path == "/v1/models":
             self._send(200, list_models())
         elif self.path == "/favicon.ico":
@@ -2589,7 +3377,21 @@ class Handler(BaseHTTPRequestHandler):
                 raise RuntimeError("model switching is disabled on this server")
             _switch_model_locked(mid)
 
+    def handle_one_request(self):
+        # BaseHTTPRequestHandler reuses this instance across keep-alive requests; reset per-request body state
+        self._body_fully_read = False
+        self._body_cache = b""
+        return super().handle_one_request()
+
     def do_POST(self):
+        try:
+            self._do_POST_dispatch()
+        finally:
+            self._drain_body()
+
+    def _do_POST_dispatch(self):
+        if _handle_account_routes(self, self.path):
+            return
         if self.path == "/v1/models/select":
             if ALLOW_MODEL_SWITCH is False:
                 self._send(403, {"error": "model switching disabled"})
@@ -2624,6 +3426,12 @@ class Handler(BaseHTTPRequestHandler):
             except RuntimeError as e:
                 self._send(429, {"error": str(e)})
                 return
+            try:
+                u = _session_user_from_cookie(self.headers.get("Cookie", ""))
+                if u and db_ready():
+                    _db_run("UPDATE api_keys SET user_id=%s WHERE key_hash=%s", (u["id"], sha(key)))
+            except Exception:
+                pass
             self._send(200, {"api_key": key, "note": "save this key; it will not be shown again"})
             return
 
@@ -2632,10 +3440,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(403, {"error": "admin key required"})
                 return
             keys = load_keys()
-            self._send(200, {"keys": [
-                {"prefix": v.get("prefix"), "note": v.get("note"), "created_at": v.get("created_at"), "calls": v.get("calls")}
-                for v in sorted(keys.values(), key=lambda x: -x.get("created_at", 0))
-            ]})
+            items = [{"prefix": v.get("prefix"), "note": v.get("note"), "created_at": v.get("created_at"), "calls": v.get("calls")}
+                     for v in keys.values()]
+            if db_ready():
+                try:
+                    rows = _db_run("SELECT prefix, note, created_at, calls FROM api_keys WHERE revoked=0 ORDER BY created_at DESC LIMIT 500", fetch="all")
+                    seen = {x["prefix"] for x in rows}
+                    items = list(rows) + [x for x in items if x["prefix"] not in seen]
+                except Exception:
+                    pass
+            self._send(200, {"keys": sorted(items, key=lambda x: -x.get("created_at", 0))[:500]})
             return
 
         if self.path == "/ui/keys/revoke":
@@ -2649,7 +3463,13 @@ class Handler(BaseHTTPRequestHandler):
                 keys.pop(k, None)
             if hit:
                 save_keys(keys)
-            self._send(200, {"ok": bool(hit), "revoked": len(hit)})
+            if db_ready() and prefix:
+                try:
+                    n = _db_run("UPDATE api_keys SET revoked=1 WHERE prefix=%s", (prefix,))
+                    hit = hit or (n > 0)
+                except Exception:
+                    pass
+            self._send(200, {"ok": bool(hit), "revoked": max(len(hit), 1 if hit else 0)})
             return
 
         if self.path == "/ui/account/stats":
