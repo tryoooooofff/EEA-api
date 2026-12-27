@@ -1,0 +1,271 @@
+name: pro-s8-kw
+
+on:
+  workflow_dispatch:
+    inputs:
+      sft_seconds:
+        description: 95M keyword SFT seconds from clean S5 (5400 = 90min)
+        default: "5400"
+      sft_lr:
+        description: Peak SFT learning rate
+        default: "3e-6"
+      kw_weight:
+        description: Token loss weight on Keyword line tokens
+        default: "5.0"
+      verifier_seconds:
+        description: Tiny sub-agent verifier training seconds from scratch
+        default: "1800"
+
+permissions:
+  contents: write
+
+jobs:
+  kw-verifier:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Sparse checkout from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Prepare release + download verifier pairs
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          gh release create posttrain-95m-s8-kw -R tryoooooofff/EEA \
+            --title "S8 keyword extraction + tiny verifier sub-agent (from clean S5)" \
+            --notes "95M keyword SFT from clean posttrain-95m-s5 (token-weighted Keyword loss, Keyword after Expression, sub-agent feedback re-extraction) + tiny char-level verifier sub-agent. Eval only; publish manually." || true
+          gh release download pro-s8-kw-data -R tryoooooofff/EEA -p kw_verifier_data.jsonl -D /tmp/s8data --clobber
+          wc -l /tmp/s8data/kw_verifier_data.jsonl
+
+      - name: Train tiny verifier sub-agent from scratch
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+          TORCH_THREADS: "4"
+          PYTHONPATH: ${{ github.workspace }}/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44
+        run: |
+          set -euo pipefail
+          TAG="posttrain-95m-s8-kw"
+          mkdir -p /tmp/verout
+          T0=$(date +%s)
+          (
+            while true; do
+              sleep 60
+              for f in kw_verifier_latest.pt live_metrics.json; do
+                [ -f "/tmp/verout/$f" ] && gh release upload "$TAG" -R tryoooooofff/EEA "/tmp/verout/$f" --clobber >/dev/null 2>&1 || true
+              done
+            done
+          ) &
+          SP=$!
+          trap 'kill $SP 2>/dev/null || true' EXIT
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44"
+          python -u "$D/train_kw_verifier.py" --data /tmp/s8data/kw_verifier_data.jsonl \
+            --out_dir /tmp/verout --seconds "${{ inputs.verifier_seconds }}"
+          kill $SP 2>/dev/null || true
+          gh release upload "$TAG" -R tryoooooofff/EEA /tmp/verout/kw_verifier.pt /tmp/verout/kw_verifier_metrics.json --clobber
+          echo "VERIFIER_UPLOADED"
+
+  kw-sft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 210
+    steps:
+      - name: Sparse checkout from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/scripts/nla_foundation_model.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install sentencepiece
+
+      - name: Download clean S5 weights and S8 keyword datasets
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          mkdir -p /tmp/s5init /tmp/s8data
+          gh release download posttrain-95m-s5 -R tryoooooofff/EEA -p model.pt -D /tmp/s5init --clobber
+          gh release download pro-s8-kw-data -R tryoooooofff/EEA -p s8_kw_main.jsonl -p s8_kw_fix.jsonl -D /tmp/s8data --clobber
+          gh release create posttrain-95m-s8-kw -R tryoooooofff/EEA --title "S8 keyword + sub-agent" || true
+          ls -lh /tmp/s5init /tmp/s8data
+
+      - name: SFT from clean S5 (token-weighted Keyword loss + sub-agent feedback turns)
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+          TORCH_THREADS: "4"
+        run: |
+          set -euo pipefail
+          TAG="posttrain-95m-s8-kw"
+          mkdir -p /tmp/s8out
+          T0=$(date +%s)
+          (
+            LAST=0
+            while true; do
+              sleep 90
+              for f in live_metrics.json events.jsonl; do
+                [ -f "/tmp/s8out/$f" ] && gh release upload "$TAG" -R tryoooooofff/EEA "/tmp/s8out/$f" --clobber >/dev/null 2>&1 || true
+              done
+              if [ -f /tmp/s8out/latest/model.pt ]; then
+                MT=$(stat -c %Y /tmp/s8out/latest/model.pt)
+                if [ "$MT" != "$LAST" ]; then
+                  (cd /tmp/s8out/latest && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber >/dev/null 2>&1) \
+                    && LAST="$MT" && echo "[s8-sync $(date -u +%H:%M:%S)] latest weights synced"
+                fi
+              fi
+            done
+          ) &
+          SP=$!
+          trap 'kill $SP 2>/dev/null || true' EXIT
+
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          echo "[s8-sft $(date -u +%H:%M:%S)] start seconds=${{ inputs.sft_seconds }} lr=${{ inputs.sft_lr }} kw_w=${{ inputs.kw_weight }}"
+          python -u "$D/m15_16_2_44/train_s8_kw_sft.py" \
+            --model /tmp/s5init/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --main_data /tmp/s8data/s8_kw_main.jsonl \
+            --fix_data /tmp/s8data/s8_kw_fix.jsonl \
+            --out_dir /tmp/s8out \
+            --seconds "${{ inputs.sft_seconds }}" --lr "${{ inputs.sft_lr }}" --kw_weight "${{ inputs.kw_weight }}"
+          kill $SP 2>/dev/null || true
+          (cd /tmp/s8out/final && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber)
+          gh release upload "$TAG" -R tryoooooofff/EEA /tmp/s8out/metrics.json /tmp/s8out/events.jsonl /tmp/s8out/live_metrics.json --clobber
+          echo "[s8-sft $(date -u +%H:%M:%S)] FINAL weights uploaded to $TAG"
+
+      - name: Best-effort save if interrupted
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          TAG="posttrain-95m-s8-kw"
+          if [ -f /tmp/s8out/latest/model.pt ]; then
+            (cd /tmp/s8out/latest && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber) || true
+          fi
+          [ -f /tmp/s8out/metrics.json ] && gh release upload "$TAG" -R tryoooooofff/EEA /tmp/s8out/metrics.json --clobber || true
+
+  kw-eval:
+    needs: [kw-sft, kw-verifier]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Sparse checkout from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/scripts/nla_foundation_model.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install sentencepiece onnx onnxscript onnxruntime numpy
+
+      - name: Download trained weights, verifier and dev sets
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          mkdir -p /tmp/s8rel /tmp/ref /tmp/s5base
+          gh release download posttrain-95m-s8-kw -R tryoooooofff/EEA -p model.pt -p kw_verifier.pt -D /tmp/s8rel --clobber
+          gh release download posttrain-95m-s7-r2 -R tryoooooofff/EEA -p dev.jsonl -p keyword_dev.jsonl -p confirm_check.jsonl -p s7_onnx_eval.json -p s7_keyword_eval.json -p s7_confirm_eval.json -D /tmp/ref --clobber
+          gh release download posttrain-95m-s5 -R tryoooooofff/EEA -p model95m.onnx -D /tmp/s5base --clobber
+          ls -lh /tmp/s8rel /tmp/ref /tmp/s5base
+
+      - name: Export int8 KV ONNX + 60-question pipeline / retry eval (baseline = S5)
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          mkdir -p /tmp/s8eval
+          PYTHONPATH="$D/m15_16_2_44" python -u "$D/m15_16_2_44/export_pro_s5_onnx.py" \
+            --model /tmp/s8rel/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --dev /tmp/ref/dev.jsonl --out /tmp/s8eval/model95m.onnx --summary /tmp/s8eval/s8_onnx_eval.json \
+            --n_eval 60 --n_retry 24 --baseline_onnx /tmp/s5base/model95m.onnx
+
+      - name: Single-pass keyword (165) + confirm (24) + sub-agent loop eval
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          cd /tmp/s8eval
+          PYTHONPATH="$D/m15_16_2_44" python -u "$D/m15_16_2_44/eval_keyword_s7.py" \
+            --onnx model95m.onnx --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --kw_dev /tmp/ref/keyword_dev.jsonl --out s8_keyword_eval.json --limit 165 --threads 4
+          PYTHONPATH="$D/m15_16_2_44" python -u "$D/m15_16_2_44/eval_confirm_s7r2.py" \
+            --onnx model95m.onnx --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --confirm_dev /tmp/ref/confirm_check.jsonl --out s8_confirm_eval.json --ctx_len 640 --max_new 32 --threads 4
+          PYTHONPATH="$D/m15_16_2_44" python -u "$D/m15_16_2_44/kw_loop_eval.py" \
+            --onnx model95m.onnx --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --verifier /tmp/s8rel/kw_verifier.pt --kw_dev /tmp/ref/keyword_dev.jsonl \
+            --out kw_loop_eval.json --limit 165 --threads 4
+
+      - name: Upload artifacts and summary
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          TAG="posttrain-95m-s8-kw"
+          gh release upload "$TAG" -R tryoooooofff/EEA \
+            /tmp/s8eval/model95m.onnx /tmp/s8eval/s8_onnx_eval.json /tmp/s8eval/s8_keyword_eval.json \
+            /tmp/s8eval/s8_confirm_eval.json /tmp/s8eval/kw_loop_eval.json \
+            /tmp/ref/s7_onnx_eval.json /tmp/ref/s7_keyword_eval.json --clobber
+          python - <<'EOF'
+          import json
+          E = "/tmp/s8eval/"
+          s = json.load(open(E + "s8_onnx_eval.json"))
+          k = json.load(open(E + "s8_keyword_eval.json"))
+          l = json.load(open(E + "kw_loop_eval.json"))
+          c = json.load(open(E + "s8_confirm_eval.json"))
+          s7s = json.load(open("/tmp/ref/s7_onnx_eval.json"))
+          s7k = json.load(open("/tmp/ref/s7_keyword_eval.json"))
+          print("=== SUMMARY ===")
+          print("S8 ability:", json.dumps({x: s.get(x) for x in ("pipeline_trusted_acc", "round1_trusted_acc", "retry_expr_acc", "retry_fix_tag_acc", "top1_agree", "kv_parity", "long_ctx_600_ok")}))
+          print("S7R2 ability ref:", json.dumps({x: s7s.get(x) for x in ("pipeline_trusted_acc", "round1_trusted_acc", "retry_expr_acc", "retry_fix_tag_acc")}))
+          print("S8 single-pass KW:", json.dumps({x: k.get(x) for x in ("kw_line_present_rate", "ungrounded_rate", "expected_kw_recall", "op_consistent_rate", "exact_match_rate", "hint_rate")}))
+          print("S7R2 KW ref:", json.dumps({x: s7k.get(x) for x in ("kw_line_present_rate", "ungrounded_rate", "expected_kw_recall", "op_consistent_rate", "exact_match_rate", "hint_rate")}))
+          print("LOOP:", json.dumps({x: l.get(x) for x in ("tau", "rewrite_trigger_rate", "round1_raw", "loop_raw", "loop_plus_grounding_filter")}, ensure_ascii=False))
+          print("CONFIRM:", json.dumps({x: c.get(x) for x in ("confirm_rate", "confirm_ok")}))
+          EOF
