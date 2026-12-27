@@ -2,6 +2,11 @@ name: Standardized leaderboard evaluation
 
 on:
   workflow_dispatch:
+    inputs:
+      model_id:
+        description: "Evaluate a single model_id, or all"
+        required: false
+        default: "all"
 
 permissions:
   contents: write
@@ -9,6 +14,7 @@ permissions:
 jobs:
   eval:
     name: leaderboard-${{ matrix.model_id }}
+    if: ${{ inputs.model_id == 'all' || inputs.model_id == matrix.model_id }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
@@ -26,6 +32,10 @@ jobs:
             max_new: 160
           - model_id: 30m-flash2
             onnx_tag: v30m-flash2
+            ctx_len: 640
+            max_new: 160
+          - model_id: 95m-s5
+            onnx_tag: v95m-s5
             ctx_len: 640
             max_new: 160
     steps:
