@@ -2497,21 +2497,47 @@ refreshKeyShort(); refreshAccountUI(); renderSess(); renderChat(); loadModels();
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, fmt, *args):
         print(fmt % args, flush=True)
 
     def _send(self, code, obj):
+        import gzip
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        use_gz = len(body) > 256 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if use_gz:
+            body = gzip.compress(body, compresslevel=5)
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
     def _send_html(self, html: str):
-        body = html.encode("utf-8")
+        import gzip, hashlib
+        raw = html.encode("utf-8")
+        etag = '"' + hashlib.md5(raw).hexdigest()[:16] + '"'
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        use_gz = "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+        body = gzip.compress(raw, compresslevel=6) if use_gz else raw
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -2539,6 +2565,10 @@ class Handler(BaseHTTPRequestHandler):
                              "loaded_model": _loaded_model_id})
         elif self.path == "/v1/models":
             self._send(200, list_models())
+        elif self.path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         else:
             self._send(404, {"error": "not found"})
 
@@ -2641,24 +2671,51 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(prompt, str) or not prompt.strip():
                 self._send(400, {"error": "question required"})
                 return
-            self.protocol_version = "HTTP/1.0"
             self.close_connection = True
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
             self.end_headers()
             final_box = []
+            verbose_trace = bool(isinstance(body, dict) and body.get("verbose_trace"))
+            batch = {"round": None, "parts": [], "chars": 0, "last": time.time()}
+
+            def flush_delta():
+                if batch["parts"]:
+                    self._sse({"type": "delta", "round": batch["round"], "text": "".join(batch["parts"])})
+                    batch["parts"] = []
+                    batch["chars"] = 0
+                batch["last"] = time.time()
 
             def emit_and_track(ev):
-                if isinstance(ev, dict) and ev.get("type") == "final":
+                if not isinstance(ev, dict):
+                    self._sse(ev)
+                    return
+                if ev.get("type") == "delta":
+                    r = ev.get("round", 1)
+                    if batch["parts"] and r != batch["round"]:
+                        flush_delta()
+                    batch["round"] = r
+                    batch["parts"].append(ev.get("text") or "")
+                    batch["chars"] += len(ev.get("text") or "")
+                    if batch["chars"] >= 32 or (batch["parts"] and time.time() - batch["last"] >= 0.14):
+                        flush_delta()
+                    return
+                flush_delta()
+                if ev.get("type") == "final":
                     final_box.append(ev)
+                    if not verbose_trace:
+                        ev = dict(ev)
+                        ev.pop("trace", None)
                 self._sse(ev)
 
             try:
                 with _lock:
                     self._maybe_switch_locked(body)
                     run_inference(prompt, mode, emit=emit_and_track)
+                flush_delta()
             except ClientGone:
                 print("client disconnected during stream", flush=True)
             except Exception as e:
@@ -2668,6 +2725,10 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
             finally:
+                try:
+                    flush_delta()
+                except Exception:
+                    pass
                 record_usage(tok, final_box[0] if final_box else None)
             return
 
