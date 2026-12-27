@@ -33,8 +33,8 @@ ADMIN_KEY = os.environ.get("API_KEY", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.environ.get("MODEL_DIR", HERE)
 TOKENIZER_PATH = os.environ.get("TOKENIZER_PATH", os.path.join(HERE, "spm.model"))
-MODEL_PATH = os.path.join(MODEL_DIR, os.environ.get("MODEL_FILE", "model95m_v2.onnx"))
-MODEL_URL = os.environ.get("MODEL_URL", "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-v2/model95m.onnx")
+MODEL_PATH = os.path.join(MODEL_DIR, os.environ.get("MODEL_FILE", "95m-s5.onnx"))
+MODEL_URL = os.environ.get("MODEL_URL", "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-s5/model95m.onnx")
 KEYS_PATH = os.environ.get("KEYS_PATH", os.path.join(HERE, "keys.json"))
 STATS_PATH = os.environ.get("USAGE_STATS_PATH", os.path.join(HERE, "user_stats.json"))
 MAX_KEYS = int(os.environ.get("MAX_USER_KEYS", "100"))
@@ -51,12 +51,12 @@ MODEL_SWITCH_COOLDOWN = float(os.environ.get("MODEL_SWITCH_COOLDOWN", "3"))
 # Built-in model registry. Add future distilled models here or via models.json / MODEL_CATALOG_JSON.
 DEFAULT_MODEL_CATALOG = {
     "95m-v2": {
-        "label": "NLA-v2.1-Pro (95M)",
-        "url": MODEL_URL,
-        "file": "model95m_v2.onnx",
+        "label": "NLA-v2.3-Pro (95M)",
+        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-s5/model95m.onnx",
+        "file": "95m-s5.onnx",
         "profile": "v2",
-        "max_new_tokens": int(os.environ.get("PRO_MAX_NEW_TOKENS", str(MAX_NEW_TOKENS))),
-        "ctx_len": int(os.environ.get("PRO_CTX_LEN", str(CTX_LEN))),
+        "max_new_tokens": 224,
+        "ctx_len": 640,
     },
     "30m-flash": {
         "label": "NLA-Flash-2.0 (30M)",
@@ -65,14 +65,6 @@ DEFAULT_MODEL_CATALOG = {
         "profile": "v2",
         "max_new_tokens": 160,
         "ctx_len": 512,
-    },
-    "95m-s5": {
-        "label": "NLA-v2.3-Pro (95M)",
-        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-s5/model95m.onnx",
-        "file": "95m-s5.onnx",
-        "profile": "v2",
-        "max_new_tokens": 224,
-        "ctx_len": 640,
     },
     "95m-s4": {
         "label": "NLA-v2.2-Pro (95M)",
@@ -1654,7 +1646,7 @@ html[data-theme="light"] .klist{color:#475467}
   <header>
     <button class="side-toggle" id="expandSide" title="展开侧边栏" aria-label="展开侧边栏" style="display:none"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="M13 10l2 2-2 2"/></svg></button>
     <h1>Problem Solver</h1>
-    <span class="badge" id="modelBadge">NLA-v2.1-Pro</span>
+    <span class="badge" id="modelBadge">NLA-v2.3-Pro</span>
     <div class="spacer"></div>
     <button class="btn ghost sm" id="topKeyBtn" style="display:inline-flex;align-items:center;gap:6px"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span>账户</span></button>
   </header>
@@ -1666,7 +1658,7 @@ html[data-theme="light"] .klist{color:#475467}
         <div class="spacer"></div>
         <button class="btn ghost sm" id="stopBtn" style="display:none">停止</button>
         <select id="modelSel" title="切换推理模型（切换时先释放旧模型内存）">
-          <option value="95m-v2">NLA-v2.1-Pro (95M)</option>
+          <option value="95m-v2">NLA-v2.3-Pro (95M)</option>
           <option value="30m-flash">NLA-Flash-2.0 (30M)</option>
         </select>
         <button class="send-arrow" id="sendBtn" title="发送" aria-label="发送"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg></button>
@@ -1760,20 +1752,6 @@ html[data-theme="light"] .klist{color:#475467}
       <div class="mi-note">固定测评榜单：同题同管线留出 96 题（中文真题 20 · 英文留出 20 · GSM8K 20 · 工具失败重试 24 · Confirm 12）；总智商指数 = 每项得分 × 1/5 之和</div>
     <div class="mi-grid">
       <div class="mcard">
-        <div class="mcard-top"><span class="mcard-name">NLA-v2.1-Pro</span><span class="mcard-tag default">默认 · 深度自纠</span></div>
-        <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 最大上下文 640 tokens · 权重 173 MB · 运行内存 ~420–470 MB</div>
-        <div class="mcard-iq"><span>总智商指数</span><b>1.7</b><em>5 项均分</em></div>
-        <div class="mcard-sec">固定榜单 · 留出 96 题（同题同管线）</div>
-        <div class="mcard-metrics">
-          <div class="mrow"><span>中文真题</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
-          <div class="mrow"><span>英文留出</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
-          <div class="mrow"><span>GSM8K test</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
-          <div class="mrow"><span>工具失败重试</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
-          <div class="mrow"><span>Confirm 保持率</span><div class="mbar"><i style="width:8.3%"></i></div><b>8.3%</b></div>
-        </div>
-        <div class="mcard-pos"><b>模型定位</b>复杂应用题与多步条件推理首选；内置计算器校验与二轮自我纠错，准确率优先，内存占用较高。</div>
-      </div>
-      <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-v2.2-Pro</span><span class="mcard-tag beta">新 · 广题型实验版</span></div>
         <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 最大上下文 512 tokens · 权重 173.6 MB · 运行内存 ~420–470 MB</div>
         <div class="mcard-iq"><span>总智商指数</span><b>17.7</b><em>5 项均分</em></div>
@@ -1785,10 +1763,10 @@ html[data-theme="light"] .klist{color:#475467}
           <div class="mrow"><span>工具失败重试</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
           <div class="mrow"><span>Confirm 保持率</span><div class="mbar"><i style="width:83.3%"></i></div><b>83.3%</b></div>
         </div>
-        <div class="mcard-pos"><b>模型定位</b>在 v2.1-Pro 基础上专项训练相遇、追及、多小问与水管分率题型；日常通用题建议先用 v2.1-Pro，新题型可切换本模型对比。</div>
+        <div class="mcard-pos"><b>模型定位</b>专项训练相遇、追及、多小问与水管分率题型；日常建议先用默认的 NLA-v2.3-Pro，本模型仅作旧版对照。</div>
       </div>
       <div class="mcard">
-        <div class="mcard-top"><span class="mcard-name">NLA-v2.3-Pro</span><span class="mcard-tag beta">新 · 工程/函数专项</span></div>
+        <div class="mcard-top"><span class="mcard-name">NLA-v2.3-Pro</span><span class="mcard-tag default">默认 · 工程/函数专项</span></div>
         <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 最大上下文 640 tokens · KV-cache int8 权重 172.9 MB · 运行内存 ~420–470 MB</div>
         <div class="mcard-iq"><span>总智商指数</span><b>30.8</b><em>5 项均分</em></div>
         <div class="mcard-sec">固定榜单 · 留出 96 题（同题同管线）</div>
@@ -1813,7 +1791,7 @@ html[data-theme="light"] .klist{color:#475467}
           <div class="mrow"><span>工具失败重试</span><div class="mbar"><i style="width:62.5%"></i></div><b>62.5%</b></div>
           <div class="mrow"><span>Confirm 保持率</span><div class="mbar"><i style="width:100.0%"></i></div><b>100.0%</b></div>
         </div>
-        <div class="mcard-pos"><b>模型定位</b>面向工具调用失败自我修正的 30M 快模型：工具失败时按报错类型补全条件与重写算式；带 KV 缓存增量解码，日常短题快答优先；复杂中文多步题建议切换 NLA-v2.1/v2.2-Pro。</div>
+        <div class="mcard-pos"><b>模型定位</b>面向工具调用失败自我修正的 30M 快模型：工具失败时按报错类型补全条件与重写算式；带 KV 缓存增量解码，日常短题快答优先；复杂中文多步题建议切换 NLA-v2.3-Pro。</div>
       </div>
     </div>
   </div>
