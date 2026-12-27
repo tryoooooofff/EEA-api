@@ -1788,6 +1788,20 @@ html[data-theme="light"] .klist{color:#475467}
         <div class="mcard-pos"><b>模型定位</b>在 v2.1-Pro 基础上专项训练相遇、追及、多小问与水管分率题型；日常通用题建议先用 v2.1-Pro，新题型可切换本模型对比。</div>
       </div>
       <div class="mcard">
+        <div class="mcard-top"><span class="mcard-name">NLA-v2.3-Pro</span><span class="mcard-tag beta">新 · 工程/函数专项</span></div>
+        <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 最大上下文 640 tokens · KV-cache int8 权重 172.9 MB · 运行内存 ~420–470 MB</div>
+        <div class="mcard-iq"><span>总智商指数</span><b>30.8</b><em>5 项均分</em></div>
+        <div class="mcard-sec">固定榜单 · 留出 96 题（同题同管线）</div>
+        <div class="mcard-metrics">
+          <div class="mrow"><span>中文真题</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
+          <div class="mrow"><span>英文留出</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
+          <div class="mrow"><span>GSM8K test</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
+          <div class="mrow"><span>工具失败重试</span><div class="mbar"><i style="width:54.2%"></i></div><b>54.2%</b></div>
+          <div class="mrow"><span>Confirm 保持率</span><div class="mbar"><i style="width:100.0%"></i></div><b>100.0%</b></div>
+        </div>
+        <div class="mcard-pos"><b>模型定位</b>在 v2.2-Pro 基础上用已验证真实题库专项强化工程题、函数/关系题与百分比/分数表达，并补齐工具失败重试；带 KV 缓存增量解码（同榜单 147s vs v2.2 563s）；通用真题首轮仍建议切换 NLA-Flash-2.0。</div>
+      </div>
+      <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-Flash-2.0</span><span class="mcard-tag fast">快速回答 · KV 加速</span></div>
         <div class="mcard-params">模型参数：30M（<span>30,286,464</span>）· 最大上下文 512 tokens · KV-cache int8 权重约 69.5 MB · 支持算式候选自动修正</div>
         <div class="mcard-iq"><span>总智商指数</span><b>34.5</b><em>5 项均分</em></div>
