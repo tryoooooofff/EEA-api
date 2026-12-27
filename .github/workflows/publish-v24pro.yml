@@ -1,0 +1,85 @@
+name: publish-v24pro
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_override:
+        description: Operator override - publish despite keyword grounding gate failure
+        default: "CONFIRM"
+
+permissions:
+  contents: write
+
+jobs:
+  export-publish-register:
+    if: ${{ inputs.confirm_override == 'CONFIRM' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Sparse checkout from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/scripts/nla_foundation_model.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install sentencepiece onnx onnxscript onnxruntime numpy
+
+      - name: Download S7-R2 checkpoint and S5 baseline ONNX
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          mkdir -p /tmp/s7rel /tmp/base
+          gh release download posttrain-95m-s7-r2 -R tryoooooofff/EEA \
+            -p model.pt -p dev.jsonl -p keyword_dev.jsonl -p confirm_check.jsonl -p metrics.json -D /tmp/s7rel --clobber
+          gh release download v95m-s5 -R tryoooooofff/EEA-api -p model95m.onnx -D /tmp/base --clobber
+          gh release download posttrain-95m-s7-r2 -R tryoooooofff/EEA \
+            -p s7_keyword_eval.json -p s7_confirm_eval.json -D /tmp/s7rel --clobber || true
+          ls -lh /tmp/s7rel /tmp/base
+
+      - name: Export int8 KV ONNX + audit eval
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          PYTHONPATH="$D/m15_16_2_44" python -u "$D/m15_16_2_44/export_pro_s5_onnx.py" \
+            --model /tmp/s7rel/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --dev /tmp/s7rel/dev.jsonl --out model95m.onnx --summary s7_onnx_eval.json \
+            --n_eval 60 --n_retry 24 --baseline_onnx /tmp/base/model95m.onnx
+          cat s7_onnx_eval.json
+
+      - name: Publish v95m-s7 ONNX to EEA and EEA-api (operator override)
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          TAG="v95m-s7"
+          NOTES="NLA-v2.4-Pro (95M, S7-R2 from S5). Operator-approved early release despite keyword-grounding gate failure (ungrounded_rate=0.7818, expected_kw_recall=0.1053); answer accuracy 11.67% vs S5 3.33% on 60-row dev. Default remains 95m-v2 (v2.3-Pro)."
+          gh release create "$TAG" -R tryoooooofff/EEA --title "Pro NLA-v2.4-Pro int8 ONNX (operator override)" --notes "$NOTES" || true
+          gh release upload "$TAG" -R tryoooooofff/EEA model95m.onnx s7_onnx_eval.json --clobber
+          gh release create "$TAG" -R tryoooooofff/EEA-api --title "Pro NLA-v2.4-Pro int8 ONNX (v2.4pro / S7-R2)" --notes "$NOTES" || true
+          gh release upload "$TAG" -R tryoooooofff/EEA-api model95m.onnx --clobber
+          gh release view "$TAG" -R tryoooooofff/EEA-api --json assets --jq '.assets[] | [.name,.size] | @tsv'
+
+      - name: Register 95m-s7 = NLA-v2.4-Pro across 3 branches (remove 95m-s6, default stays 95m-v2)
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44"
+          python "$D/register_s7r2_catalog.py" --tag "v95m-s7" --model_id "95m-s7" \
+            --label "NLA-v2.4-Pro (95M)" --remove_ids "95m-s6" --summary-json s7_onnx_eval.json
