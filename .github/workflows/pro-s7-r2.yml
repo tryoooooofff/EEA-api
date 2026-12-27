@@ -39,6 +39,9 @@ on:
       onnx_retry_n:
         description: ONNX retry eval rows
         default: "24"
+      skip_train:
+        description: Skip training and reuse existing out_tag checkpoint for export/eval/gates
+        default: "false"
 
 permissions:
   contents: write
@@ -46,6 +49,7 @@ permissions:
 jobs:
   train-s7r2:
     name: train-pro-s7r2-from-s5
+    if: ${{ inputs.skip_train != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 260
     steps:
@@ -167,6 +171,7 @@ jobs:
   export-s7r2:
     name: eval-export-onnx-gate-publish-register-s7r2
     needs: train-s7r2
+    if: ${{ always() && (needs.train-s7r2.result == 'success' || inputs.skip_train == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
