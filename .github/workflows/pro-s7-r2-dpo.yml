@@ -1,0 +1,218 @@
+name: pro-s7-r2-dpo
+
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: DPO training seconds (2700 = 45min)
+        default: "2700"
+      lr:
+        description: Peak learning rate
+        default: "5e-7"
+      beta:
+        description: DPO beta
+        default: "0.1"
+      sft_weight:
+        description: Chosen-response SFT anchor weight
+        default: "0.1"
+      auto_publish:
+        description: Auto overwrite v95m-s7 ONNX if all gates pass (true/false)
+        default: "false"
+
+permissions:
+  contents: write
+
+jobs:
+  dpo-s7r2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - name: Sparse checkout from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/scripts/nla_foundation_model.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install sentencepiece onnx onnxscript onnxruntime numpy
+
+      - name: Download S7-R2 init weights, DPO pairs, dev sets, S5 baseline ONNX
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          mkdir -p /tmp/s7rel /tmp/dpo /tmp/base
+          gh release download posttrain-95m-s7-r2 -R tryoooooofff/EEA \
+            -p model.pt -p dev.jsonl -p keyword_dev.jsonl -p confirm_check.jsonl -p s7_keyword_eval.json -p s7_onnx_eval.json -D /tmp/s7rel --clobber
+          gh release download pro-s7-r2-dpo -R tryoooooofff/EEA -p dpo_pairs.jsonl -D /tmp/dpo --clobber
+          gh release download v95m-s5 -R tryoooooofff/EEA-api -p model95m.onnx -D /tmp/base --clobber
+          gh release create posttrain-95m-s7-r2-dpo -R tryoooooofff/EEA \
+            --title "Pro S7-R2 DPO (online v2.4pro update, keyword grounding)" \
+            --notes "Offline DPO on S7-R2 with cached ref logps; chosen/rejected differ only in Keyword line." || true
+          ls -lh /tmp/s7rel /tmp/dpo /tmp/base && wc -l /tmp/dpo/dpo_pairs.jsonl
+
+      - name: Train offline DPO (cached ref logps + time-cosine LR + incremental sync)
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+          TORCH_THREADS: "4"
+        run: |
+          set -euo pipefail
+          TAG="posttrain-95m-s7-r2-dpo"
+          T0=$(date +%s)
+          mkdir -p /tmp/dpoout
+          (
+            LAST_MTIME=0
+            while true; do
+              sleep 90
+              NOW=$(date +%s); ELAPSED=$((NOW - T0))
+              if [ -f /tmp/dpoout/latest/model.pt ]; then
+                MT=$(stat -c %Y /tmp/dpoout/latest/model.pt)
+                if [ "$MT" != "$LAST_MTIME" ]; then
+                  (cd /tmp/dpoout/latest && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber >/dev/null 2>&1) \
+                    && LAST_MTIME="$MT" && echo "[dpo-sync $(date -u +%H:%M:%S)] model.pt synced elapsed=${ELAPSED}s"
+                fi
+              fi
+              for f in live_metrics.json events.jsonl pairs_ref.jsonl; do
+                if [ -f "/tmp/dpoout/$f" ]; then
+                  gh release upload "$TAG" -R tryoooooofff/EEA "/tmp/dpoout/$f" --clobber >/dev/null 2>&1 || true
+                fi
+              done
+            done
+          ) &
+          SYNC_PID=$!
+          trap 'kill $SYNC_PID 2>/dev/null || true' EXIT
+
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          echo "[dpo-s7r2 $(date -u +%H:%M:%S)] start seconds=${{ inputs.seconds }} lr=${{ inputs.lr }} beta=${{ inputs.beta }} sft=${{ inputs.sft_weight }}"
+          python -u "$D/m15_16_2_44/train_dpo_s7r2.py" \
+            --model /tmp/s7rel/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --pairs /tmp/dpo/dpo_pairs.jsonl \
+            --pairs_ref_out /tmp/dpoout/pairs_ref.jsonl \
+            --out_dir /tmp/dpoout \
+            --seconds "${{ inputs.seconds }}" --batch_pairs 2 \
+            --lr "${{ inputs.lr }}" --beta "${{ inputs.beta }}" --sft_weight "${{ inputs.sft_weight }}" \
+            --max_len 640 --save_every 40
+          kill $SYNC_PID 2>/dev/null || true
+          (cd /tmp/dpoout/final && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber)
+          gh release upload "$TAG" -R tryoooooofff/EEA \
+            /tmp/dpoout/metrics.json /tmp/dpoout/events.jsonl /tmp/dpoout/live_metrics.json /tmp/dpoout/pairs_ref.jsonl --clobber
+          echo "[dpo-s7r2 $(date -u +%H:%M:%S)] training done; final weights uploaded"
+
+      - name: Best-effort save if interrupted
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          TAG="posttrain-95m-s7-r2-dpo"
+          if [ -f /tmp/dpoout/final/model.pt ]; then
+            (cd /tmp/dpoout/final && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber) || true
+          elif [ -f /tmp/dpoout/latest/model.pt ]; then
+            (cd /tmp/dpoout/latest && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber) || true
+          fi
+          for f in metrics.json events.jsonl live_metrics.json pairs_ref.jsonl; do
+            [ -f "/tmp/dpoout/$f" ] && gh release upload "$TAG" -R tryoooooofff/EEA "/tmp/dpoout/$f" --clobber || true
+          done
+
+      - name: Export int8 KV ONNX + audit eval (pipeline 60, retry 24)
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          mkdir -p /tmp/dpoeval && cd /tmp/dpoeval
+          PYTHONPATH="$D/m15_16_2_44" python -u "$D/m15_16_2_44/export_pro_s5_onnx.py" \
+            --model /tmp/dpoout/final/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --dev /tmp/s7rel/dev.jsonl --out model95m.onnx --summary s7_onnx_eval.json \
+            --n_eval 60 --n_retry 24 --baseline_onnx /tmp/base/model95m.onnx
+
+      - name: Evaluate Keyword grounding (165) + Confirm retention (24)
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          cd /tmp/dpoeval
+          PYTHONPATH="$D/m15_16_2_44" python -u "$D/m15_16_2_44/eval_keyword_s7.py" \
+            --onnx model95m.onnx --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --kw_dev /tmp/s7rel/keyword_dev.jsonl --out s7_keyword_eval.json --limit 165 --threads 4
+          PYTHONPATH="$D/m15_16_2_44" python -u "$D/m15_16_2_44/eval_confirm_s7r2.py" \
+            --onnx model95m.onnx --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --confirm_dev /tmp/s7rel/confirm_check.jsonl --out s7_confirm_eval.json --ctx_len 640 --max_new 32 --threads 4
+
+      - name: Upload eval artifacts + ONNX audit copy
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          TAG="posttrain-95m-s7-r2-dpo"
+          cd /tmp/dpoeval
+          gh release upload "$TAG" -R tryoooooofff/EEA model95m.onnx s7_onnx_eval.json s7_keyword_eval.json s7_confirm_eval.json --clobber
+
+      - name: Gate report (S7-R2 vs DPO)
+        id: gate
+        run: |
+          cd /tmp/dpoeval
+          python - <<'EOF'
+          import json, os, time
+          def log(m): print(f"[dpo-gate {time.strftime('%H:%M:%S')}] {m}", flush=True)
+          s = json.load(open("s7_onnx_eval.json"))
+          k = json.load(open("s7_keyword_eval.json"))
+          c = json.load(open("s7_confirm_eval.json"))
+          b = s.get("baseline") or {}
+          old_k = json.load(open("/tmp/s7rel/s7_keyword_eval.json"))
+          old_s = json.load(open("/tmp/s7rel/s7_onnx_eval.json"))
+          log("DPO_ONNX " + json.dumps({x: s.get(x) for x in ("kv_cache", "kv_parity", "onnx_mb", "top1_agree", "long_ctx_600_ok", "pipeline_trusted_acc", "round1_trusted_acc", "retry_expr_acc", "retry_fix_tag_acc", "by_cat")}, ensure_ascii=False))
+          log("S7R2_ONNX " + json.dumps({x: old_s.get(x) for x in ("pipeline_trusted_acc", "round1_trusted_acc", "retry_expr_acc", "retry_fix_tag_acc", "by_cat")}, ensure_ascii=False))
+          log("S5_BASE " + json.dumps({x: b.get(x) for x in ("pipeline_trusted_acc", "retry_expr_acc")}))
+          log("DPO_KW " + json.dumps({x: k.get(x) for x in ("kw_line_present_rate", "hint_rate", "none_rate", "ungrounded_rate", "trap_hints", "op_consistent_rate", "expected_kw_recall", "exact_match_rate")}))
+          log("S7R2_KW " + json.dumps({x: old_k.get(x) for x in ("kw_line_present_rate", "hint_rate", "none_rate", "ungrounded_rate", "trap_hints", "op_consistent_rate", "expected_kw_recall", "exact_match_rate")}))
+          log("DPO_CONFIRM " + json.dumps({x: c.get(x) for x in ("confirm_rate", "confirm_ok", "n")}))
+          checks = {
+            "long_ctx_600_ok": s["long_ctx_600_ok"] is True,
+            "top1_agree>=0.70": s["top1_agree"] >= 0.70,
+            "kv_parity>=0.85": (not s.get("kv_cache")) or (s.get("kv_parity") or 0) >= 0.85,
+            "kw_line>=0.85": k["kw_line_present_rate"] >= 0.85,
+            "ungrounded<=0.02": k["ungrounded_rate"] <= 0.02,
+            "trap==0": k["trap_hints"] == 0,
+            "op_consistent>=0.80": k["op_consistent_rate"] >= 0.80,
+            "expected_recall>=0.40": k["expected_kw_recall"] >= 0.40,
+            "hint_rate>=0.16": k["hint_rate"] >= 0.16,
+            "confirm>=0.80": c["confirm_rate"] >= 0.80,
+            "retry>=max(0.30,base-0.12)": s["retry_expr_acc"] >= max(0.30, (b.get("retry_expr_acc") or 0) - 0.12),
+            "pipeline>=base-0.06": s["pipeline_trusted_acc"] >= (b.get("pipeline_trusted_acc") or 0) - 0.06,
+          }
+          ok = all(checks.values())
+          log("CHECKS " + json.dumps(checks) + f" ALL_OK={ok}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"ok={'1' if ok else '0'}\n")
+              f.write(f"ungrounded={k['ungrounded_rate']}\n")
+              f.write(f"recall={k['expected_kw_recall']}\n")
+          json.dump({"checks": checks, "ok": ok, "dpo": {"onnx": s, "keyword": k, "confirm": c}, "s7r2": {"onnx": old_s, "keyword": old_k}}, open("dpo_gate.json", "w"), ensure_ascii=False, indent=2)
+          EOF
+          gh release upload posttrain-95m-s7-r2-dpo -R tryoooooofff/EEA /tmp/dpoeval/dpo_gate.json --clobber || true
+
+      - name: Promote to v95m-s7 (only if auto_publish=true AND all gates passed)
+        if: ${{ steps.gate.outputs.ok == '1' && inputs.auto_publish == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          TAG="v95m-s7"
+          cd /tmp/dpoeval
+          gh release upload "$TAG" -R tryoooooofff/EEA model95m.onnx s7_onnx_eval.json s7_keyword_eval.json s7_confirm_eval.json --clobber
+          gh release upload "$TAG" -R tryoooooofff/EEA-api model95m.onnx --clobber
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44"
+          python "$D/register_s7r2_catalog.py" --tag "$TAG" --model_id "95m-s7" \
+            --label "NLA-v2.4-Pro (95M)" --remove_ids "95m-s6" --summary-json s7_onnx_eval.json
