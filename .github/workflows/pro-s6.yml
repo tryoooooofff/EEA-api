@@ -1,0 +1,266 @@
+name: pro-s6
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: Init checkpoint release tag on private EEA (v2.3-Pro)
+        default: "posttrain-95m-s5"
+      data_tag:
+        description: S6 dataset release tag on private EEA
+        default: "pro-s6-data"
+      out_tag:
+        description: Release tag for S6 live/final checkpoint on private EEA
+        default: "posttrain-95m-s6"
+      half_tag:
+        description: Release tag for mid-training safety snapshot
+        default: "posttrain-95m-s6-half"
+      onnx_tag:
+        description: Release tag for S6 int8 ONNX
+        default: "v95m-s6"
+      train_seconds:
+        description: Training seconds budget (4h = 14400)
+        default: "14400"
+      lr:
+        description: Learning rate
+        default: "1.5e-6"
+      batch:
+        description: Batch size
+        default: "8"
+      max_len:
+        description: Max sequence length (tokens)
+        default: "640"
+      eval_limit:
+        description: PyTorch dev eval rows
+        default: "30"
+      onnx_eval_n:
+        description: ONNX pipeline one-round eval rows
+        default: "18"
+      onnx_retry_n:
+        description: ONNX retry eval rows
+        default: "8"
+
+permissions:
+  contents: write
+
+jobs:
+  train-s6:
+    name: train-pro-s6-expression-synthesis
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Sparse checkout from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/scripts/nla_foundation_model.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+          ls eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install sentencepiece
+
+      - name: Download init checkpoint (v2.3-Pro) + S6 dataset
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          mkdir -p /tmp/init /tmp/s6data
+          gh release download "${{ inputs.source_tag }}" -R tryoooooofff/EEA -p model.pt -D /tmp/init --clobber
+          gh release download "${{ inputs.data_tag }}" -R tryoooooofff/EEA \
+            -p train.jsonl -p dev.jsonl -p manifest.json -D /tmp/s6data --clobber
+          cat /tmp/s6data/manifest.json
+          ls -lh /tmp/init /tmp/s6data && nproc && free -h
+
+      - name: Train S6 (4h) with live checkpoint sync + mid-training safety snapshot
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+          TORCH_THREADS: "4"
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.out_tag }}"
+          HALF="${{ inputs.half_tag }}"
+          T0=$(date +%s)
+          gh release create "$TAG" -R tryoooooofff/EEA --title "Pro S6 expression-synthesis specialization (95M, 4h)" \
+            --notes "Fine-tune from ${{ inputs.source_tag }} on 18k verified real rows (keyword->operator->Expression). model.pt live-synced every ~90s during training." || true
+          gh release create "$HALF" -R tryoooooofff/EEA --title "Pro S6 mid-training safety snapshot" \
+            --notes "Snapshot of S6 weights around halfway (7200s) as a safety backup." || true
+          (
+            HALF_SAVED=0
+            while true; do
+              sleep 90
+              NOW=$(date +%s)
+              ELAPSED=$((NOW - T0))
+              if [ -f /tmp/s6out/latest/model.pt ]; then
+                (cd /tmp/s6out/latest && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber >/dev/null 2>&1) \
+                  && echo "[ckpt-sync] $TAG model.pt synced at $(date -u +%H:%M:%S) elapsed=${ELAPSED}s"
+                if [ "$HALF_SAVED" = "0" ] && [ "$ELAPSED" -ge 7200 ]; then
+                  (cd /tmp/s6out/latest && gh release upload "$HALF" -R tryoooooofff/EEA model.pt --clobber >/dev/null 2>&1) \
+                    && echo "[ckpt-sync] mid-training snapshot saved to $HALF at $(date -u +%H:%M:%S)" && HALF_SAVED=1
+                fi
+              fi
+              for f in live_metrics.json events.jsonl; do
+                if [ -f /tmp/s6out/$f ]; then
+                  gh release upload "$TAG" -R tryoooooofff/EEA /tmp/s6out/$f --clobber >/dev/null 2>&1 || true
+                fi
+              done
+            done
+          ) &
+          SYNC_PID=$!
+          trap 'kill $SYNC_PID 2>/dev/null || true' EXIT
+
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          echo "[train] start $(date -u +%H:%M:%S) seconds=${{ inputs.train_seconds }} lr=${{ inputs.lr }} batch=${{ inputs.batch }}"
+          python -u "$D/m15_16_2_44/train_v2.py" \
+            --model /tmp/init/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --data_dir /tmp/s6data --out_dir /tmp/s6out \
+            --seconds "${{ inputs.train_seconds }}" --batch "${{ inputs.batch }}" --lr "${{ inputs.lr }}" \
+            --max_len "${{ inputs.max_len }}" --eval_limit "${{ inputs.eval_limit }}" \
+            --save_every 10 --skip_eval
+          kill $SYNC_PID 2>/dev/null || true
+          cp /tmp/s6data/manifest.json /tmp/s6out/manifest.json
+          (cd /tmp/s6out/final && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber)
+          gh release upload "$TAG" -R tryoooooofff/EEA \
+            /tmp/s6out/metrics.json /tmp/s6out/events.jsonl /tmp/s6out/manifest.json /tmp/s6data/dev.jsonl --clobber
+          echo "[train] done $(date -u +%H:%M:%S); final weights saved to $TAG"
+          gh release view "$TAG" -R tryoooooofff/EEA --json assets --jq '.assets[] | [.name,.size] | @tsv'
+
+      - name: Best-effort save of weights/metrics if training was interrupted
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          TAG="${{ inputs.out_tag }}"
+          if [ -f /tmp/s6out/final/model.pt ]; then
+            (cd /tmp/s6out/final && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber) || true
+          elif [ -f /tmp/s6out/latest/model.pt ]; then
+            (cd /tmp/s6out/latest && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber) || true
+          fi
+          for f in metrics.json events.jsonl live_metrics.json manifest.json; do
+            [ -f "/tmp/s6out/$f" ] && gh release upload "$TAG" -R tryoooooofff/EEA "/tmp/s6out/$f" --clobber || true
+          done
+
+  export-s6:
+    name: eval-export-int8-onnx-and-register
+    needs: train-s6
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Sparse checkout from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/scripts/nla_foundation_model.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install sentencepiece onnx onnxscript onnxruntime numpy
+
+      - name: Download S6 checkpoint, dev set, and S5 baseline ONNX
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          mkdir -p /tmp/s6rel /tmp/base
+          gh release download "${{ inputs.out_tag }}" -R tryoooooofff/EEA \
+            -p model.pt -p dev.jsonl -p manifest.json -D /tmp/s6rel --clobber
+          (gh release download v95m-s5 -R tryoooooofff/EEA-api -p model95m.onnx -D /tmp/base --clobber) || echo "baseline download skipped"
+          ls -lh /tmp/s6rel /tmp/base
+
+      - name: PyTorch held-out dev evaluation
+        continue-on-error: true
+        run: |
+          mkdir -p /tmp/s6ev
+          cp /tmp/s6rel/dev.jsonl /tmp/s6ev/dev.jsonl
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          python -u "$D/m15_16_2_44/train_v2.py" \
+            --model /tmp/s6rel/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --data_dir /tmp/s6ev --out_dir /tmp/s6ev \
+            --max_len "${{ inputs.max_len }}" --eval_limit "${{ inputs.eval_limit }}" --eval_only
+
+      - name: Upload PyTorch dev metrics
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          [ -f /tmp/s6ev/metrics.json ] && gh release upload "${{ inputs.out_tag }}" -R tryoooooofff/EEA /tmp/s6ev/metrics.json --clobber || true
+
+      - name: Export int8 KV ONNX, verify context/parity, eval pipeline vs S5
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          PYTHONPATH="$D/m15_16_2_44" python -u "$D/m15_16_2_44/export_pro_s5_onnx.py" \
+            --model /tmp/s6rel/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --dev /tmp/s6rel/dev.jsonl --out model95m.onnx --summary s6_onnx_eval.json \
+            --n_eval "${{ inputs.onnx_eval_n }}" --n_retry "${{ inputs.onnx_retry_n }}" \
+            --baseline_onnx /tmp/base/model95m.onnx
+
+      - name: Gate ONNX quality before release
+        run: |
+          python - <<'EOF'
+          import json
+          s = json.load(open("s6_onnx_eval.json"))
+          print("S6_GATE", json.dumps({k: s.get(k) for k in ("kv_cache", "kv_parity", "onnx_mb", "top1_agree", "long_ctx_600_ok", "pipeline_trusted_acc", "retry_expr_acc")}, ensure_ascii=False))
+          print("S6_BASE", json.dumps({k: (s.get("baseline") or {}).get(k) for k in ("pipeline_trusted_acc", "retry_expr_acc")}, ensure_ascii=False))
+          assert s["long_ctx_600_ok"] is True, "long context 600 forward failed"
+          assert s["top1_agree"] >= 0.70, f"top1 agreement too low: {s['top1_agree']}"
+          if s.get("kv_cache"):
+              assert (s.get("kv_parity") or 0) >= 0.85, f"kv parity too low: {s.get('kv_parity')}"
+          EOF
+
+      - name: Publish ONNX to private EEA and public EEA-api releases
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          TAG="${{ inputs.onnx_tag }}"
+          gh release upload "${{ inputs.out_tag }}" -R tryoooooofff/EEA model95m.onnx s6_onnx_eval.json --clobber || true
+          gh release create "$TAG" -R tryoooooofff/EEA --title "Pro S6 int8 ONNX ($TAG)" \
+            --notes "int8 KV ONNX from ${{ inputs.out_tag }}. Pro ctx_len=640." model95m.onnx s6_onnx_eval.json || true
+          gh release upload "$TAG" -R tryoooooofff/EEA model95m.onnx s6_onnx_eval.json --clobber
+          gh release create "$TAG" -R tryoooooofff/EEA-api --title "Pro S6 int8 ONNX" \
+            --notes "NLA-v2.4-Pro (95M S6, keyword->expression specialization). Selectable as 95m-s6; default remains NLA-v2.3-Pro." model95m.onnx || true
+          gh release upload "$TAG" -R tryoooooofff/EEA-api model95m.onnx --clobber
+          gh release view "$TAG" -R tryoooooofff/EEA-api --json assets --jq '.assets[] | [.name,.size] | @tsv'
+
+      - name: Register S6 in Studio model dropdown (keeps v2.3-Pro default)
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44"
+          python "$D/register_s5_catalog.py" --tag "${{ inputs.onnx_tag }}" --model_id "95m-s6" \
+            --label "NLA-v2.4-Pro (95M)" --summary-json s6_onnx_eval.json
