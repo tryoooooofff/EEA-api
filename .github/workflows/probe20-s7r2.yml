@@ -85,7 +85,7 @@ jobs:
                   "s7_label": l2, "s7_ungrounded": ungr2,
                   "s7_exact": g2 == exp,
                   "s7_full": o2,
-                  "s5_label": l5, "s5_exact": pair_set(l5) == exp,
+                  "s5_label": l5, "s5_exact": pair_set(l5) == exp, "s5_full": o5,
               })
               print(f"[{i:02d}] expected={r.get('expected_keyword','none')} | s7={l2} | ungr={ungr2}", flush=True)
           json.dump(out, open("probe20.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
