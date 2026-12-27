@@ -771,28 +771,28 @@ def model_path_for(mcfg: dict) -> str:
 REMOVED_MODEL_IDS = {"95m-s6"}
 
 
-def cleanup_stale_weights() -> None:
-    """Free Enzonic disk space: drop disqualified weights (95m-s6) and orphan .onnx/.tmp files."""
+def cleanup_stale_weights(keep_paths=None) -> None:
+    """Single-model disk cache: remove stale .tmp files and every .onnx weight except keep_paths."""
     try:
         os.makedirs(MODEL_DIR, exist_ok=True)
-        protected = {os.path.abspath(MODEL_PATH)}
-        cat = catalog()
-        for mcfg in cat.values():
-            fname = mcfg.get("file") or os.path.basename(mcfg["url"].split("?")[0])
-            protected.add(os.path.abspath(os.path.join(MODEL_DIR, fname)))
+        keep_abs = {os.path.abspath(p) for p in (keep_paths or []) if p}
+        keep_sources = {p + ".source" for p in keep_abs}
         removed = 0
         freed = 0
         for name in sorted(os.listdir(MODEL_DIR)):
             p = os.path.join(MODEL_DIR, name)
-            if not os.path.isfile(p) or os.path.abspath(p) in protected:
+            if not os.path.isfile(p):
                 continue
-            base = name[:-7] if name.endswith(".onnx") else None
-            should_del = (
-                name.startswith(tuple(mid + ".onnx" for mid in REMOVED_MODEL_IDS))
-                or name.endswith(".onnx.tmp")
-                or (base is not None and base not in cat)
-            )
-            if should_del:
+            ap = os.path.abspath(p)
+            is_weight = name.endswith(".onnx")
+            is_tmp = name.endswith(".onnx.tmp")
+            is_source = name.endswith(".onnx.source")
+            if not (is_weight or is_tmp or is_source):
+                continue
+            if ap in keep_abs or ap in keep_sources:
+                continue
+            # Delete orphan/old weights, tmp partial downloads, and .source markers
+            if is_weight or is_tmp or is_source:
                 try:
                     sz = os.path.getsize(p)
                     os.remove(p)
@@ -800,23 +800,24 @@ def cleanup_stale_weights() -> None:
                     freed += sz
                 except OSError as e:
                     print("cleanup skip", p, repr(e), flush=True)
-        # also drop orphaned .source markers for removed models
-        for mid in REMOVED_MODEL_IDS:
-            mk = os.path.join(MODEL_DIR, mid + ".onnx.source")
-            if os.path.isfile(mk):
-                try:
-                    os.remove(mk)
-                except OSError:
-                    pass
-        print(f"cleanup_stale_weights: removed {removed} files, freed {freed/1024/1024:.1f} MB", flush=True)
+        print(f"cleanup_stale_weights: removed {removed} files, freed {freed/1024/1024:.1f} MB, kept {len(keep_abs)}", flush=True)
     except Exception as e:
         print("cleanup_stale_weights error:", repr(e), flush=True)
 
 
 def ensure_model_file(mcfg: dict) -> str:
     import urllib.request
-    cleanup_stale_weights()
     path = model_path_for(mcfg)
+    # Drop partial .tmp downloads from earlier failures (never drop current fallback .onnx here)
+    try:
+        for fn in os.listdir(MODEL_DIR):
+            if fn.endswith(".onnx.tmp") and os.path.isfile(os.path.join(MODEL_DIR, fn)):
+                try:
+                    os.remove(os.path.join(MODEL_DIR, fn))
+                except OSError:
+                    pass
+    except OSError:
+        pass
     url = mcfg["url"]
     marker = path + ".source"
     prev = ""
@@ -919,6 +920,11 @@ def _switch_model_locked(target_id: str) -> dict:
 
     _session, _sp, _loaded_model_id = sess, sp, target_id
     _active_model_id = target_id
+    # Keep only the now-active model's weight on disk (free previous model's ~170MB immediately)
+    try:
+        cleanup_stale_weights(keep_paths={model_path_for(catalog()[target_id])})
+    except Exception as e:
+        print("post-switch cleanup error:", repr(e), flush=True)
     _last_switch_ts = time.time()
     load_ms = int((time.time() - t0) * 1000)
     print(f"model switched {prev_id} -> {target_id}, rss {rss_before} -> {rss_after_unload} (unloaded) -> {rss_mb()} MB", flush=True)
@@ -948,7 +954,11 @@ def list_models() -> dict:
 
 def init():
     global _session, _sp, _loaded_model_id
-    cleanup_stale_weights()
+    try:
+        _mcfg0 = catalog()[_active_model_id]
+        cleanup_stale_weights(keep_paths={model_path_for(_mcfg0)})
+    except Exception:
+        cleanup_stale_weights()
     with _lock:
         sess, sp = _load_model(_active_model_id)
         _session, _sp, _loaded_model_id = sess, sp, _active_model_id
