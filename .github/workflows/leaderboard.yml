@@ -2,36 +2,53 @@ name: Standardized leaderboard evaluation
 
 on:
   workflow_dispatch:
+    inputs:
+      model_id:
+        description: "Run a single model_id or 'all'"
+        default: "all"
+        required: false
 
 permissions:
   contents: write
 
 jobs:
+  prepare:
+    name: prepare-matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - id: pick
+        run: |
+          python - <<'PY'
+          import json, os
+          models = [
+            {"model_id": "95m-v2",    "onnx_tag": "v95m-v2",    "ctx_len": 640, "max_new": 160},
+            {"model_id": "95m-s4",    "onnx_tag": "v95m-s4",    "ctx_len": 640, "max_new": 160},
+            {"model_id": "30m-flash2","onnx_tag": "v30m-flash2","ctx_len": 640, "max_new": 160},
+            {"model_id": "95m-s5",    "onnx_tag": "v95m-s5",    "ctx_len": 640, "max_new": 160},
+            {"model_id": "95m-s6",    "onnx_tag": "v95m-s6",    "ctx_len": 640, "max_new": 160},
+          ]
+          want = os.environ.get("WANT", "all").strip()
+          if want != "all":
+              models = [m for m in models if m["model_id"] == want]
+          assert models, f"unknown model_id: {want}"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("matrix=" + json.dumps({"include": models}) + "\n")
+          print("SELECTED", json.dumps(models))
+          PY
+        env:
+          WANT: ${{ inputs.model_id }}
+
   eval:
     name: leaderboard-${{ matrix.model_id }}
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
       fail-fast: false
       max-parallel: 3
-      matrix:
-        include:
-          - model_id: 95m-v2
-            onnx_tag: v95m-v2
-            ctx_len: 640
-            max_new: 160
-          - model_id: 95m-s4
-            onnx_tag: v95m-s4
-            ctx_len: 640
-            max_new: 160
-          - model_id: 30m-flash2
-            onnx_tag: v30m-flash2
-            ctx_len: 640
-            max_new: 160
-          - model_id: 95m-s5
-            onnx_tag: v95m-s5
-            ctx_len: 640
-            max_new: 160
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
       - name: Sparse checkout eval scripts from private EEA
         run: |
