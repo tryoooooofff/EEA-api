@@ -66,14 +66,6 @@ DEFAULT_MODEL_CATALOG = {
         "max_new_tokens": 160,
         "ctx_len": 512,
     },
-    "95m-s6": {
-        "label": "NLA-v2.4-Pro (95M)",
-        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-s6/model95m.onnx",
-        "file": "95m-s6.onnx",
-        "profile": "v2",
-        "max_new_tokens": 224,
-        "ctx_len": 640,
-    },
     "95m-s4": {
         "label": "NLA-v2.2-Pro (95M)",
         "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-s4/model95m.onnx",
@@ -760,10 +752,14 @@ def catalog() -> dict:
             print("model catalog parse error:", e, flush=True)
         if isinstance(raw, dict):
             for k, v in raw.items():
+                if k in REMOVED_MODEL_IDS:
+                    continue
                 if isinstance(v, dict) and v.get("url"):
                     base = dict(cat.get(k, {}))
                     base.update(v)
                     cat[k] = base
+    for k in REMOVED_MODEL_IDS:
+        cat.pop(k, None)
     return cat
 
 
@@ -772,8 +768,54 @@ def model_path_for(mcfg: dict) -> str:
     return os.path.join(MODEL_DIR, fname)
 
 
+REMOVED_MODEL_IDS = {"95m-s6"}
+
+
+def cleanup_stale_weights() -> None:
+    """Free Enzonic disk space: drop disqualified weights (95m-s6) and orphan .onnx/.tmp files."""
+    try:
+        os.makedirs(MODEL_DIR, exist_ok=True)
+        protected = {os.path.abspath(MODEL_PATH)}
+        cat = catalog()
+        for mcfg in cat.values():
+            fname = mcfg.get("file") or os.path.basename(mcfg["url"].split("?")[0])
+            protected.add(os.path.abspath(os.path.join(MODEL_DIR, fname)))
+        removed = 0
+        freed = 0
+        for name in sorted(os.listdir(MODEL_DIR)):
+            p = os.path.join(MODEL_DIR, name)
+            if not os.path.isfile(p) or os.path.abspath(p) in protected:
+                continue
+            base = name[:-7] if name.endswith(".onnx") else None
+            should_del = (
+                name.startswith(tuple(mid + ".onnx" for mid in REMOVED_MODEL_IDS))
+                or name.endswith(".onnx.tmp")
+                or (base is not None and base not in cat)
+            )
+            if should_del:
+                try:
+                    sz = os.path.getsize(p)
+                    os.remove(p)
+                    removed += 1
+                    freed += sz
+                except OSError as e:
+                    print("cleanup skip", p, repr(e), flush=True)
+        # also drop orphaned .source markers for removed models
+        for mid in REMOVED_MODEL_IDS:
+            mk = os.path.join(MODEL_DIR, mid + ".onnx.source")
+            if os.path.isfile(mk):
+                try:
+                    os.remove(mk)
+                except OSError:
+                    pass
+        print(f"cleanup_stale_weights: removed {removed} files, freed {freed/1024/1024:.1f} MB", flush=True)
+    except Exception as e:
+        print("cleanup_stale_weights error:", repr(e), flush=True)
+
+
 def ensure_model_file(mcfg: dict) -> str:
     import urllib.request
+    cleanup_stale_weights()
     path = model_path_for(mcfg)
     url = mcfg["url"]
     marker = path + ".source"
@@ -787,8 +829,16 @@ def ensure_model_file(mcfg: dict) -> str:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     print("downloading model from", url, flush=True)
-    urllib.request.urlretrieve(url, tmp)
-    os.replace(tmp, path)
+    try:
+        urllib.request.urlretrieve(url, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
     with open(marker, "w") as f:
         f.write(url)
     print("model downloaded:", path, os.path.getsize(path), "bytes", flush=True)
@@ -898,6 +948,7 @@ def list_models() -> dict:
 
 def init():
     global _session, _sp, _loaded_model_id
+    cleanup_stale_weights()
     with _lock:
         sess, sp = _load_model(_active_model_id)
         _session, _sp, _loaded_model_id = sess, sp, _active_model_id
