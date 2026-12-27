@@ -953,7 +953,12 @@ def list_models() -> dict:
 
 
 def init():
-    global _session, _sp, _loaded_model_id
+    global _session, _sp, _loaded_model_id, _active_model_id
+    _cat0 = catalog()
+    if _active_model_id not in _cat0:
+        _fb = "95m-v2" if "95m-v2" in _cat0 else sorted(_cat0.keys())[0]
+        print(f"active model '{_active_model_id}' not in catalog, falling back to '{_fb}'", flush=True)
+        _active_model_id = _fb
     try:
         _mcfg0 = catalog()[_active_model_id]
         cleanup_stale_weights(keep_paths={model_path_for(_mcfg0)})
