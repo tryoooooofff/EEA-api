@@ -1,0 +1,100 @@
+name: probe20-s7r2
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  probe20:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Sparse checkout from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/scripts/nla_foundation_model.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install sentencepiece onnx onnxscript onnxruntime numpy
+
+      - name: Download S7-R2 checkpoint, keyword dev, S5 baseline ONNX
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          mkdir -p /tmp/s7rel /tmp/base
+          gh release download posttrain-95m-s7-r2 -R tryoooooofff/EEA -p model.pt -p keyword_dev.jsonl -D /tmp/s7rel --clobber
+          gh release download v95m-s5 -R tryoooooofff/EEA-api -p model95m.onnx -D /tmp/base --clobber
+          ls -lh /tmp/s7rel /tmp/base
+
+      - name: Export S7-R2 int8 ONNX
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          PYTHONPATH="$D/m15_16_2_44" python -u "$D/m15_16_2_44/export_pro_s5_onnx.py" \
+            --model /tmp/s7rel/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --dev /tmp/s7rel/keyword_dev.jsonl --out model95m.onnx --summary tmp_export.json \
+            --n_eval 1 --n_retry 1
+
+      - name: Probe 20 real held-out questions (S7-R2 vs S5)
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          PYTHONPATH="$D/m15_16_2_44" python - <<'EOF'
+          import json, re, sys
+          from verify import round1_prompt
+          from eval_keyword_s7 import pair_set, parse_kw, expr_ops
+          from eval_onnx_fv2 import Runner
+          spm = "src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model"
+          r2 = Runner("model95m.onnx", spm, ctx_len=640, max_new=224, threads=4)
+          s5 = Runner("/tmp/base/model95m.onnx", spm, ctx_len=640, max_new=224, threads=4)
+          rows = [json.loads(l) for l in open("/tmp/s7rel/keyword_dev.jsonl", encoding="utf-8")][:20]
+          out = []
+          for i, r in enumerate(rows, 1):
+              q = r["question"]
+              p = round1_prompt(q)
+              exp = pair_set(r.get("expected_keyword", "none"))
+              o2 = r2.gen(p)
+              o5 = s5.gen(p)
+              l2 = parse_kw(o2)
+              l5 = parse_kw(o5)
+              g2 = pair_set(l2)
+              ops = expr_ops(r.get("gold_expr", ""))
+              ungr2 = [f"{w}->{op}" for w, op in g2 if w not in q]
+              out.append({
+                  "i": i, "q": q, "gold_expr": r.get("gold_expr", ""),
+                  "expected": r.get("expected_keyword", "none"),
+                  "s7_label": l2, "s7_ungrounded": ungr2,
+                  "s7_exact": g2 == exp,
+                  "s7_full": o2,
+                  "s5_label": l5, "s5_exact": pair_set(l5) == exp,
+              })
+              print(f"[{i:02d}] expected={r.get('expected_keyword','none')} | s7={l2} | ungr={ungr2}", flush=True)
+          json.dump(out, open("probe20.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+          print("SUMMARY exact_s7=", sum(x["s7_exact"] for x in out), "exact_s5=", sum(x["s5_exact"] for x in out),
+                "rows_with_ungrounded_s7=", sum(1 for x in out if x["s7_ungrounded"]))
+          EOF
+
+      - name: Upload probe result
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          gh release upload posttrain-95m-s7-r2 -R tryoooooofff/EEA probe20.json --clobber
