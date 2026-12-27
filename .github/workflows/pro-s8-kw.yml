@@ -15,12 +15,16 @@ on:
       verifier_seconds:
         description: Tiny sub-agent verifier training seconds from scratch
         default: "1800"
+      skip_verifier:
+        description: Reuse kw_verifier.pt already uploaded in posttrain-95m-s8-kw
+        default: "false"
 
 permissions:
   contents: write
 
 jobs:
   kw-verifier:
+    if: ${{ inputs.skip_verifier != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -110,7 +114,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install sentencepiece
+          pip install sentencepiece numpy
 
       - name: Download clean S5 weights and S8 keyword datasets
         env:
@@ -121,6 +125,23 @@ jobs:
           gh release download pro-s8-kw-data -R tryoooooofff/EEA -p s8_kw_main.jsonl -p s8_kw_fix.jsonl -D /tmp/s8data --clobber
           gh release create posttrain-95m-s8-kw -R tryoooooofff/EEA --title "S8 keyword + sub-agent" || true
           ls -lh /tmp/s5init /tmp/s8data
+
+      - name: Smoke test SFT trainer (phase1 + phase2, 12s)
+        env:
+          TORCH_THREADS: "4"
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          python -u "$D/m15_16_2_44/train_s8_kw_sft.py" \
+            --model /tmp/s5init/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --main_data /tmp/s8data/s8_kw_main.jsonl \
+            --fix_data /tmp/s8data/s8_kw_fix.jsonl \
+            --out_dir /tmp/s8smoke \
+            --seconds 12 --phase1_frac 0.3 --val_rows 16 --save_every 5
+          test -f /tmp/s8smoke/final/model.pt
+          test -f /tmp/s8smoke/metrics.json
+          rm -rf /tmp/s8smoke
 
       - name: SFT from clean S5 (token-weighted Keyword loss + sub-agent feedback turns)
         env:
@@ -179,6 +200,7 @@ jobs:
 
   kw-eval:
     needs: [kw-sft, kw-verifier]
+    if: ${{ !cancelled() && needs.kw-sft.result == 'success' && (needs.kw-verifier.result == 'success' || needs.kw-verifier.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
