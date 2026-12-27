@@ -1808,18 +1808,36 @@ html[data-theme="light"] .klist{color:#475467}
 <script>
 const $=id=>document.getElementById(id);
 let history=JSON.parse(localStorage.getItem("eea_sessions_v2")||"[]");
-let activeId=null, ctrl=null;
+let activeId=null, ctrl=null, curQuestion="";
 
 function saveSessions(){try{localStorage.setItem("eea_sessions_v2",JSON.stringify(history.slice(-15)));}catch(e){}}
 function getKey(){return localStorage.getItem("eea_key")||"";}
 function setKey(k){localStorage.setItem("eea_key",k); refreshKeyShort();}
 function refreshKeyShort(){const k=getKey(); $("keyShort").textContent=k?(k.length>14?k.slice(0,7)+"…"+k.slice(-4):k):"未设置";}
 function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
-function displayText(t){
+const KW_TRAP=new Set(["每","同时","单独","合作","一共","共有","走了","出发","百分之","几分之几","周长","总计","合计"]);
+function cleanKeywordLine(l,q){
+  const m=/^(\s*Keyword\s*:\s*)(.*)$/.exec(l);
+  if(!m) return l;
+  const qq=String(q||"");
+  if(!qq) return null;
+  const parts=String(m[2]||"").split(/;\s*/).filter(Boolean).filter(p=>{
+    const w=String(p).split("→")[0].trim();
+    return w && !KW_TRAP.has(w) && qq.includes(w);
+  });
+  if(!parts.length) return null;
+  return m[1]+parts.join("; ");
+}
+function displayText(t,q){
   const lines=String(t==null?"":t).split("\n"), out=[];
   for(let i=0;i<lines.length;i++){
     const l=lines[i];
     if(/^\s*Answer\s*:/.test(l)) continue;
+    if(/^\s*Keyword\s*:/.test(l)){
+      const cl=cleanKeywordLine(l,q);
+      if(cl) out.push(cl);
+      continue;
+    }
     if(i===lines.length-1){
       const trimmed=l.replace(/^\s+/,"");
       if(trimmed.length>0 && "Answer:".startsWith(trimmed)) continue;
@@ -1905,6 +1923,7 @@ function renderChat(){
   if(!sess||!sess.msgs.length){renderHero();return;}
   for(const m of sess.msgs){
     if(m.role==="user"){
+      curQuestion=m.text||"";
       const w=document.createElement("div"); w.className="msg user";
       w.innerHTML='<div class="bubble"></div>'; w.querySelector(".bubble").textContent=m.text;
       box.appendChild(w);
@@ -1969,7 +1988,7 @@ function addAssistantCard(){
       ensureRound(ev.round).think.classList.add("typing");
     }else if(ev.type==="delta"){
       const R=ensureRound(ev.round);
-      R.text+=ev.text||""; R.body.textContent=displayText(R.text); R.body.scrollTop=R.body.scrollHeight;
+      R.text+=ev.text||""; R.body.textContent=displayText(R.text,curQuestion); R.body.scrollTop=R.body.scrollHeight;
     }else if(ev.type==="verify"){
       const R=ensureRound(ev.round);
       R.think.classList.remove("typing");
@@ -2046,6 +2065,7 @@ async function send(){
   const q=$("input").value.trim(), key=getKey();
   if(!key){openKey();$("keyNote").textContent=T("请先输入或生成一个 API Key。","Please enter or generate an API Key first.");return;}
   if(!q)return;
+  curQuestion=q;
   if(ctrl){ctrl.abort();ctrl=null;}
   let sess=history.find(s=>s.id===activeId);
   if(!sess){sess={id:Date.now().toString(),title:q.slice(0,24),msgs:[],pinned:false,updatedAt:Date.now()};history.push(sess);activeId=sess.id;}
