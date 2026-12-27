@@ -301,15 +301,15 @@ jobs:
           gh release create "$TAG" -R tryoooooofff/EEA --title "Pro S7-R2 int8 ONNX ($TAG)" \
             --notes "int8 KV ONNX from posttrain-95m-s7-r2 (init S5/v2.3-Pro, grounded Keyword, cosine LR + SWA). Pro ctx_len=640." || true
           gh release upload "$TAG" -R tryoooooofff/EEA model95m.onnx s7_onnx_eval.json s7_keyword_eval.json s7_confirm_eval.json --clobber
-          gh release create "$TAG" -R tryoooooofff/EEA-api --title "Pro S7 int8 ONNX (S7-R2)" \
-            --notes "NLA-v2.5-Pro (95M, S7-R2 from S5, grounded keyword->expression fix). Selectable as 95m-s7; default remains NLA-v2.3-Pro." model95m.onnx || true
+          gh release create "$TAG" -R tryoooooofff/EEA-api --title "Pro NLA-v2.4-Pro int8 ONNX (S7-R2)" \
+            --notes "NLA-v2.4-Pro (95M, S7-R2 from S5, grounded keyword->expression fix). Selectable as 95m-s7 (replaces failed S6); default remains NLA-v2.3-Pro." model95m.onnx || true
           gh release upload "$TAG" -R tryoooooofff/EEA-api model95m.onnx --clobber
           gh release view "$TAG" -R tryoooooofff/EEA-api --json assets --jq '.assets[] | [.name,.size] | @tsv'
 
-      - name: Register S7 (95m-s7 = NLA-v2.5-Pro) across 3 branches (default stays 95m-v2)
+      - name: Register S7-R2 as NLA-v2.4-Pro across 3 branches (remove failed 95m-s6, default stays 95m-v2)
         env:
           GH_TOKEN: ${{ secrets.EEA_PAT }}
         run: |
           D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44"
-          python "$D/register_s5_catalog.py" --tag "${{ inputs.onnx_tag }}" --model_id "95m-s7" \
-            --label "NLA-v2.5-Pro (95M)" --summary-json s7_onnx_eval.json
+          python "$D/register_s7r2_catalog.py" --tag "${{ inputs.onnx_tag }}" --model_id "95m-s7" \
+            --label "NLA-v2.4-Pro (95M)" --remove_ids "95m-s6" --summary-json s7_onnx_eval.json
