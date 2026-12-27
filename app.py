@@ -1492,16 +1492,16 @@ HTML_PAGE = r"""<!doctype html>
 ::-webkit-scrollbar-corner{background:transparent}
 body{margin:0;font-family:Inter,system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);display:flex;height:100vh;overflow:hidden}
 aside{width:236px;background:var(--sb);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:18px 14px}
-.brand{font-weight:800;font-size:16px;letter-spacing:.3px;background:linear-gradient(90deg,#9bb8ff,#d5c3ff);-webkit-background-clip:text;color:transparent}
+.brand{font-weight:700;font-size:16px;letter-spacing:0;color:var(--text)}
 .sub{font-size:11px;color:var(--muted);margin:4px 0 18px}
 .side-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .side-toggle{background:transparent;border:1px solid transparent;color:#7e8ca6;border-radius:8px;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;cursor:pointer;padding:0;transition:.15s}
 .side-toggle:hover{background:#182236;color:#dbe6fb;border-color:var(--border)}
 body.side-collapsed aside{display:none}
 button{font-family:inherit;cursor:pointer}
-.btn{background:linear-gradient(135deg,#3f6bff,#6c4dff);color:#fff;border:0;border-radius:9px;padding:9px 16px;font-size:13px;font-weight:600}
+.btn{background:#2b5ce6;color:#fff;border:1px solid #2b5ce6;border-radius:7px;padding:8px 15px;font-size:13px;font-weight:500;transition:background .12s,border-color .12s}.btn:hover{background:#244ec7;border-color:#244ec7}
 .btn:disabled{opacity:.5;cursor:not-allowed}
-.btn.ghost{background:#1a2233;color:#cfd9ec;border:1px solid var(--border);font-weight:500}
+.btn.ghost{background:transparent;color:var(--text);border:1px solid var(--border);font-weight:500}.btn.ghost:hover{background:#182030;border-color:#33425c}
 .btn.sm{padding:5px 11px;font-size:12px}
 .sess{display:flex;align-items:center;gap:4px;padding:8px 9px;border-radius:8px;font-size:12.5px;color:#b7c3d8;cursor:pointer;margin-top:6px}
 .sess:hover{background:#161e2e}.sess.active{background:#1c2842;color:#fff}
@@ -1551,7 +1551,7 @@ select,input{background:#0e1420;color:var(--text);border:1px solid var(--border)
 .ex b{display:block;font-size:11px;color:var(--muted);font-weight:600;margin-bottom:5px}
 .msg{margin-bottom:20px}
 .msg.user{display:flex;justify-content:flex-end}
-.msg.user .bubble{background:linear-gradient(135deg,#2c52b8,#4438a8);color:#fff;padding:11px 15px;border-radius:14px 14px 3px 14px;max-width:75%;font-size:14px;line-height:1.55;white-space:pre-wrap}
+.msg.user .bubble{background:#2b5ce6;color:#fff;padding:11px 15px;border-radius:14px 14px 3px 14px;max-width:75%;font-size:14px;line-height:1.55;white-space:pre-wrap}
 .card{background:var(--panel);border:1px solid var(--border);border-radius:14px 14px 14px 4px;padding:14px 16px;max-width:94%}
 .status-row{display:flex;align-items:center;gap:8px;font-size:12.5px;color:#a9b9d6;margin-bottom:10px}
 .spin{width:14px;height:14px;border:2px solid #34415e;border-top-color:#7aa2ff;border-radius:50%;animation:sp .8s linear infinite;flex-shrink:0}
@@ -1581,48 +1581,46 @@ details.tool-call[open] summary .chev{transform:rotate(90deg)}
 .meta{font-size:11.5px;color:var(--muted);margin-top:9px}
 .typing::after{content:"▍";color:#6ea0ff;animation:blink 1s steps(1) infinite}
 @keyframes blink{50%{opacity:0}}
-footer{padding:12px 24px 16px;background:linear-gradient(180deg,transparent,#0a0d14 30%)}
-.composer{max-width:860px;margin:0 auto;background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:12px 12px 10px;box-shadow:0 8px 30px rgba(0,0,0,.25);transition:border-color .15s,box-shadow .15s}
-.composer:focus-within{border-color:#33456b;box-shadow:0 8px 34px rgba(79,124,255,.14)}
+footer{padding:12px 24px 16px;background:var(--bg)}
+.composer{max-width:860px;margin:0 auto;background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:12px 12px 10px;transition:border-color .15s}
+.composer:focus-within{border-color:#3b6ef6}
 textarea{width:100%;background:transparent;border:0;color:var(--text);font-family:inherit;font-size:14px;resize:none;min-height:44px;max-height:160px;outline:none;line-height:1.5}
 .c-row{display:flex;align-items:center;gap:8px;margin-top:8px}
 #modelSel{padding:7px 28px 7px 11px;font-size:12px;border-radius:10px;border:1px solid var(--border);background:#0e1420;color:#c7d4ea;max-width:190px;appearance:none;-webkit-appearance:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' fill='none' stroke='%238b97ab' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");background-repeat:no-repeat;background-position:right 10px center;cursor:pointer}
 #modelSel:hover{border-color:#3b568c}
 #modelSel:disabled{opacity:.55;cursor:wait}
-.send-arrow{width:36px;height:36px;border-radius:50%;border:0;display:inline-flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#3f6bff,#6c4dff);color:#fff;flex-shrink:0;transition:transform .12s,box-shadow .15s,opacity .15s;box-shadow:0 4px 14px rgba(79,124,255,.32)}
-.send-arrow:hover{transform:translateY(-1px);box-shadow:0 6px 18px rgba(79,124,255,.45)}
+.send-arrow{width:36px;height:36px;border-radius:8px;border:1px solid #2b5ce6;display:inline-flex;align-items:center;justify-content:center;background:#2b5ce6;color:#fff;flex-shrink:0;transition:background .12s,opacity .15s}
+.send-arrow:hover{background:#244ec7;border-color:#244ec7}
 .send-arrow:active{transform:translateY(0) scale(.96)}
 .send-arrow:disabled{opacity:.45;cursor:not-allowed}
 .modal-mask{position:fixed;inset:0;background:rgba(4,7,12,.7);display:none;align-items:center;justify-content:center;z-index:50;padding:20px}
 .modal-mask.show{display:flex}
-.modal{width:min(440px,100%);background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:22px}
-.modal.wide{width:min(640px,100%);max-height:88vh;overflow-y:auto}
-.mi-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
-.mi-head h3{margin:0}
+.modal{width:min(440px,100%);background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:22px}
+.modal.wide{width:min(680px,100%);max-height:88vh;overflow-y:auto;padding:22px 24px}
+.mi-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--border);margin-bottom:12px}
+.mi-head h3{margin:0;font-size:16px;font-weight:600;color:var(--text);letter-spacing:0}
+.mi-note{font-size:12px;color:var(--muted);line-height:1.65;margin:0 0 14px}
 .mi-grid{display:flex;flex-direction:column;gap:12px}
-.mcard{background:#0f1624;border:1px solid var(--border);border-radius:13px;padding:14px 16px}
+.mcard{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px 18px}
 .mcard-top{display:flex;align-items:center;gap:8px;margin-bottom:6px}
-.mcard-name{font-size:15px;font-weight:800;color:#e8f1ff;letter-spacing:.2px}
-.mcard-tag{font-size:10.5px;padding:2px 8px;border-radius:999px;font-weight:600}
-.mcard-tag.default{background:rgba(79,124,255,.16);color:#9bb8ff;border:1px solid rgba(79,124,255,.35)}
-.mcard-tag.fast{background:rgba(52,211,153,.12);color:#34d399;border:1px solid rgba(52,211,153,.35)}
-.mcard-tag.beta{background:rgba(167,139,250,.14);color:#c4b5fd;border:1px solid rgba(167,139,250,.35)}
-.mcard-params{font-size:12px;color:#a9b9d6;margin-bottom:12px;line-height:1.6}
-.mcard-params span{font-family:ui-monospace,Menlo,monospace;color:#c7d4ea}
-.mcard-sec{font-size:10.5px;color:var(--muted);letter-spacing:.5px;margin-bottom:7px}
-.mcard-metrics{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
-.mrow{display:flex;align-items:center;gap:9px;font-size:12px;color:#b7c3d8}
-.mrow>span{width:108px;flex-shrink:0;color:#8b97ab}
-.mrow>b{width:46px;text-align:right;color:#dbe6fb;font-weight:600;font-variant-numeric:tabular-nums}
-.mbar{flex:1;height:6px;border-radius:999px;background:#182236;overflow:hidden}
-.mbar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#3f6bff,#7c5cff)}
-.mcard-pos{font-size:12px;line-height:1.6;color:#a9b9d6;border-top:1px solid #1d2a44;padding-top:9px}
-.mcard-pos b{color:#9bb8ff;margin-right:4px}
-.mcard-iq{display:flex;align-items:baseline;gap:8px;background:rgba(79,124,255,.10);border:1px solid rgba(79,124,255,.28);border-radius:10px;padding:8px 10px;margin-bottom:10px}
-.mcard-iq span{font-size:11px;color:#9bb8ff}
-.mcard-iq b{font-size:22px;font-weight:800;color:#e8f1ff;line-height:1;font-variant-numeric:tabular-nums}
-.mcard-iq em{font-style:normal;font-size:10.5px;color:var(--muted);margin-left:auto}
-.mi-note{font-size:11.5px;color:var(--muted);line-height:1.6;margin:-2px 0 12px}
+.mcard-name{font-size:15px;font-weight:600;color:var(--text);letter-spacing:0}
+.mcard-tag{font-size:11px;padding:2px 8px;border-radius:5px;font-weight:500;background:var(--sb);color:var(--muted);border:1px solid var(--border);line-height:1.5}
+.mcard-tag.default{background:rgba(47,95,224,.10);color:#3d6ef0;border-color:transparent}
+.mcard-tag.fast{background:rgba(52,211,153,.10);color:#2fae7d;border-color:transparent}
+.mcard-tag.beta{background:var(--sb);color:var(--muted);border-color:var(--border)}
+.mcard-params{font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6}
+.mcard-params span{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--text);font-size:11.5px}
+.mscore{display:grid;grid-template-columns:104px 1fr;border:1px solid var(--border);border-radius:8px;overflow:hidden;margin-bottom:12px}
+.mscore-main{padding:10px 12px;background:var(--sb);border-right:1px solid var(--border);display:flex;flex-direction:column;justify-content:center}
+.mscore-main .k{font-size:11px;color:var(--muted);margin-bottom:4px}
+.mscore-main .v{font-size:23px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums;line-height:1.15}
+.mscore-items{display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}
+.mstat{padding:10px 6px;border-right:1px solid var(--border);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;text-align:center}
+.mstat:last-child{border-right:0}
+.mstat .k{font-size:11px;color:var(--muted);white-space:nowrap}
+.mstat .v{font-size:13.5px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
+.mcard-pos{font-size:12.5px;line-height:1.65;color:var(--muted)}
+.mcard-pos b{color:var(--text);font-weight:500;margin-right:6px}
 .modal h3{margin:0 0 8px;font-size:16px}
 .modal p{font-size:12.5px;color:var(--muted);margin:0 0 14px;line-height:1.6}
 .modal input{width:100%;margin-bottom:10px}
@@ -1632,11 +1630,11 @@ html[data-theme="light"]{color-scheme:light;--bg:#f4f6fb;--sb:#ffffff;--panel:#f
 html[data-theme="light"] *{scrollbar-color:#cbd5e1 transparent}
 html[data-theme="light"] ::-webkit-scrollbar-thumb{background:#cbd5e1;border-color:transparent}
 html[data-theme="light"] ::-webkit-scrollbar-thumb:hover{background:#94a3b8}
-html[data-theme="light"] .brand{background:linear-gradient(90deg,#2f5bff,#7c3aed);-webkit-background-clip:text;color:transparent}
+html[data-theme="light"] .brand{color:#111827}
 html[data-theme="light"] .side-toggle{color:#667085}
 html[data-theme="light"] .side-toggle:hover{background:#eef2f8;color:#1f2937}
-html[data-theme="light"] .btn.ghost{background:#f2f5fa;color:#344054;border-color:#e2e8f2}
-html[data-theme="light"] .btn.ghost:hover{background:#e8eef8}
+html[data-theme="light"] .btn.ghost{background:#ffffff;color:#374151;border-color:#d6dce6}
+html[data-theme="light"] .btn.ghost:hover{background:#f3f5f8;border-color:#c3cbd8}
 html[data-theme="light"] .sess{color:#475467}
 html[data-theme="light"] .sess:hover{background:#eef2f8}
 html[data-theme="light"] .sess.active{background:#e7eeff;color:#1d4ed8}
@@ -1676,25 +1674,21 @@ html[data-theme="light"] .tool-call-body{border-left-color:#e2e8f2;color:#64748b
 html[data-theme="light"] .final{background:#eef5ff;border-color:#c7dbff;color:#16305c}
 html[data-theme="light"] .final.failed{background:#fff1f2;border-color:#fecdd3;color:#9f1239}
 html[data-theme="light"] .final-label{color:#2f5bff}
-html[data-theme="light"] footer{background:linear-gradient(180deg,transparent,#f4f6fb 30%)}
+html[data-theme="light"] footer{background:var(--bg)}
 html[data-theme="light"] .composer{box-shadow:0 8px 30px rgba(15,23,42,.07)}
 html[data-theme="light"] .modal-mask{background:rgba(15,23,42,.35)}
-html[data-theme="light"] .mcard{background:#f8faff;border-color:#e2e8f2}
-html[data-theme="light"] .mcard-name{color:#1a2333}
-html[data-theme="light"] .mcard-tag.default{background:rgba(47,91,255,.09);color:#2f5bff;border-color:rgba(47,91,255,.25)}
-html[data-theme="light"] .mcard-tag.fast{background:rgba(21,128,61,.08);color:#15803d;border-color:rgba(21,128,61,.25)}
-html[data-theme="light"] .mcard-tag.beta{background:rgba(124,58,237,.08);color:#7c3aed;border-color:rgba(124,58,237,.3)}
-html[data-theme="light"] .mcard-params{color:#475467}
-html[data-theme="light"] .mcard-params span{color:#1f2937}
-html[data-theme="light"] .mrow{color:#475467}
-html[data-theme="light"] .mrow>span{color:#667085}
-html[data-theme="light"] .mrow>b{color:#1f2937}
-html[data-theme="light"] .mbar{background:#e5ebf5}
-html[data-theme="light"] .mcard-pos{color:#475467;border-top-color:#e2e8f2}
-html[data-theme="light"] .mcard-pos b{color:#2f5bff}
-html[data-theme="light"] .mcard-iq{background:rgba(47,91,255,.07);border-color:rgba(47,91,255,.22)}
-html[data-theme="light"] .mcard-iq span{color:#2f5bff}
-html[data-theme="light"] .mcard-iq b{color:#1a2333}
+html[data-theme="light"] .mcard{background:#ffffff;border-color:#e2e6ee}
+html[data-theme="light"] .mcard-name{color:#111827}
+html[data-theme="light"] .mcard-tag{background:#f5f6f8;color:#5b6472;border-color:#e5e8ef}
+html[data-theme="light"] .mcard-tag.default{background:#edf2fe;color:#2b5ce6;border-color:transparent}
+html[data-theme="light"] .mcard-tag.fast{background:#eaf8f1;color:#1c7d55;border-color:transparent}
+html[data-theme="light"] .mcard-tag.beta{background:#f5f6f8;color:#5b6472;border-color:#e5e8ef}
+html[data-theme="light"] .mscore{border-color:#e2e6ee}
+html[data-theme="light"] .mscore-main{background:#f8f9fb;border-right-color:#e2e6ee}
+html[data-theme="light"] .mscore-main .v,html[data-theme="light"] .mstat .v{color:#111827}
+html[data-theme="light"] .mstat{border-right-color:#e2e6ee}
+html[data-theme="light"] .mcard-pos{color:#4b5563}
+html[data-theme="light"] .mcard-pos b{color:#111827}
 html[data-theme="light"] .klist{color:#475467}
 </style></head><body>
 <aside>
@@ -1823,49 +1817,52 @@ html[data-theme="light"] .klist{color:#475467}
       <h3>模型介绍</h3>
       <button class="btn ghost sm" id="closeModelInfo">关闭</button>
     </div>
-      <div class="mi-note">固定测评榜单：同题同管线留出 96 题（中文真题 20 · 英文留出 20 · GSM8K 20 · 工具失败重试 24 · Confirm 12）；总智商指数 = 每项得分 × 1/5 之和</div>
+    <p class="mi-note">固定测评榜单：同题同管线留出 96 题（中文真题 20 · 英文留出 20 · GSM8K 20 · 工具失败重试 24 · Confirm 12）。综合得分 = 五项得分之和 ÷ 5。</p>
     <div class="mi-grid">
       <div class="mcard">
-        <div class="mcard-top"><span class="mcard-name">NLA-v2.2-Pro</span><span class="mcard-tag beta">新 · 广题型实验版</span></div>
-        <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 最大上下文 512 tokens · 权重 173.6 MB · 运行内存 ~420–470 MB</div>
-        <div class="mcard-iq"><span>总智商指数</span><b>17.7</b><em>5 项均分</em></div>
-        <div class="mcard-sec">固定榜单 · 留出 96 题（同题同管线）</div>
-        <div class="mcard-metrics">
-          <div class="mrow"><span>中文真题</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
-          <div class="mrow"><span>英文留出</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
-          <div class="mrow"><span>GSM8K test</span><div class="mbar"><i style="width:5.0%"></i></div><b>5.0%</b></div>
-          <div class="mrow"><span>工具失败重试</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
-          <div class="mrow"><span>Confirm 保持率</span><div class="mbar"><i style="width:83.3%"></i></div><b>83.3%</b></div>
+        <div class="mcard-top"><span class="mcard-name">NLA-v2.3-Pro</span><span class="mcard-tag default">默认模型</span></div>
+        <div class="mcard-params">95M 参数（95,377,152）· 上下文 640 tokens · KV-cache int8 权重 172.9 MB · 运行内存 ~420–470 MB</div>
+        <div class="mscore">
+          <div class="mscore-main"><span class="k">综合得分</span><span class="v">30.8</span></div>
+          <div class="mscore-items">
+            <div class="mstat"><span class="k">中文真题</span><span class="v">0.0%</span></div>
+            <div class="mstat"><span class="k">英文留出</span><span class="v">0.0%</span></div>
+            <div class="mstat"><span class="k">GSM8K</span><span class="v">0.0%</span></div>
+            <div class="mstat"><span class="k">失败重试</span><span class="v">54.2%</span></div>
+            <div class="mstat"><span class="k">Confirm</span><span class="v">100.0%</span></div>
+          </div>
         </div>
-        <div class="mcard-pos"><b>模型定位</b>专项训练相遇、追及、多小问与水管分率题型；日常建议先用默认的 NLA-v2.3-Pro，本模型仅作旧版对照。</div>
+        <div class="mcard-pos"><b>适用场景</b>强化工程、函数关系与百分比/分数题，以及工具失败后的重试纠错；带 KV 缓存增量解码。通用短题快答可切 NLA-Flash-2.0。</div>
       </div>
       <div class="mcard">
-        <div class="mcard-top"><span class="mcard-name">NLA-v2.3-Pro</span><span class="mcard-tag default">默认 · 工程/函数专项</span></div>
-        <div class="mcard-params">模型参数：95M（<span>95,377,152</span>）· 最大上下文 640 tokens · KV-cache int8 权重 172.9 MB · 运行内存 ~420–470 MB</div>
-        <div class="mcard-iq"><span>总智商指数</span><b>30.8</b><em>5 项均分</em></div>
-        <div class="mcard-sec">固定榜单 · 留出 96 题（同题同管线）</div>
-        <div class="mcard-metrics">
-          <div class="mrow"><span>中文真题</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
-          <div class="mrow"><span>英文留出</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
-          <div class="mrow"><span>GSM8K test</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
-          <div class="mrow"><span>工具失败重试</span><div class="mbar"><i style="width:54.2%"></i></div><b>54.2%</b></div>
-          <div class="mrow"><span>Confirm 保持率</span><div class="mbar"><i style="width:100.0%"></i></div><b>100.0%</b></div>
+        <div class="mcard-top"><span class="mcard-name">NLA-Flash-2.0</span><span class="mcard-tag fast">快速模型</span></div>
+        <div class="mcard-params">30M 参数（30,286,464）· 上下文 512 tokens · KV-cache int8 权重约 69.5 MB · 支持算式候选自动修正</div>
+        <div class="mscore">
+          <div class="mscore-main"><span class="k">综合得分</span><span class="v">34.5</span></div>
+          <div class="mscore-items">
+            <div class="mstat"><span class="k">中文真题</span><span class="v">0.0%</span></div>
+            <div class="mstat"><span class="k">英文留出</span><span class="v">10.0%</span></div>
+            <div class="mstat"><span class="k">GSM8K</span><span class="v">0.0%</span></div>
+            <div class="mstat"><span class="k">失败重试</span><span class="v">62.5%</span></div>
+            <div class="mstat"><span class="k">Confirm</span><span class="v">100.0%</span></div>
+          </div>
         </div>
-        <div class="mcard-pos"><b>模型定位</b>在 v2.2-Pro 基础上用已验证真实题库专项强化工程题、函数/关系题与百分比/分数表达，并补齐工具失败重试；带 KV 缓存增量解码（同榜单 147s vs v2.2 563s）；通用真题首轮仍建议切换 NLA-Flash-2.0。</div>
+        <div class="mcard-pos"><b>适用场景</b>30M 轻量模型，侧重工具调用失败后的自我修正与算式重写；响应快、内存占用低，适合日常短题快答。</div>
       </div>
       <div class="mcard">
-        <div class="mcard-top"><span class="mcard-name">NLA-Flash-2.0</span><span class="mcard-tag fast">快速回答 · KV 加速</span></div>
-        <div class="mcard-params">模型参数：30M（<span>30,286,464</span>）· 最大上下文 512 tokens · KV-cache int8 权重约 69.5 MB · 支持算式候选自动修正</div>
-        <div class="mcard-iq"><span>总智商指数</span><b>34.5</b><em>5 项均分</em></div>
-        <div class="mcard-sec">固定榜单 · 留出 96 题（同题同管线）</div>
-        <div class="mcard-metrics">
-          <div class="mrow"><span>中文真题</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
-          <div class="mrow"><span>英文留出</span><div class="mbar"><i style="width:10.0%"></i></div><b>10.0%</b></div>
-          <div class="mrow"><span>GSM8K test</span><div class="mbar"><i style="width:0.0%"></i></div><b>0.0%</b></div>
-          <div class="mrow"><span>工具失败重试</span><div class="mbar"><i style="width:62.5%"></i></div><b>62.5%</b></div>
-          <div class="mrow"><span>Confirm 保持率</span><div class="mbar"><i style="width:100.0%"></i></div><b>100.0%</b></div>
+        <div class="mcard-top"><span class="mcard-name">NLA-v2.2-Pro</span><span class="mcard-tag beta">旧版对照</span></div>
+        <div class="mcard-params">95M 参数（95,377,152）· 上下文 512 tokens · 权重 173.6 MB · 运行内存 ~420–470 MB</div>
+        <div class="mscore">
+          <div class="mscore-main"><span class="k">综合得分</span><span class="v">17.7</span></div>
+          <div class="mscore-items">
+            <div class="mstat"><span class="k">中文真题</span><span class="v">0.0%</span></div>
+            <div class="mstat"><span class="k">英文留出</span><span class="v">0.0%</span></div>
+            <div class="mstat"><span class="k">GSM8K</span><span class="v">5.0%</span></div>
+            <div class="mstat"><span class="k">失败重试</span><span class="v">0.0%</span></div>
+            <div class="mstat"><span class="k">Confirm</span><span class="v">83.3%</span></div>
+          </div>
         </div>
-        <div class="mcard-pos"><b>模型定位</b>面向工具调用失败自我修正的 30M 快模型：工具失败时按报错类型补全条件与重写算式；带 KV 缓存增量解码，日常短题快答优先；复杂中文多步题建议切换 NLA-v2.3-Pro。</div>
+        <div class="mcard-pos"><b>适用场景</b>早期专项版本（相遇、追及、多小问与水管分率题型），保留作历史对照，日常使用建议选 NLA-v2.3-Pro。</div>
       </div>
     </div>
   </div>
@@ -2316,6 +2313,15 @@ async function refreshUserStats(){
 }
 
 const I18N_ZH={
+  "综合得分":"Overall score","默认模型":"Default","快速模型":"Fast","旧版对照":"Legacy",
+  "失败重试":"Retry","适用场景":"Best for",
+  "固定测评榜单：同题同管线留出 96 题（中文真题 20 · 英文留出 20 · GSM8K 20 · 工具失败重试 24 · Confirm 12）。综合得分 = 五项得分之和 ÷ 5。":"Fixed held-out benchmark of 96 problems on the same pipeline (CN 20 · EN 20 · GSM8K 20 · retry 24 · Confirm 12). Overall score = mean of the 5 items.",
+  "95M 参数（95,377,152）· 上下文 640 tokens · KV-cache int8 权重 172.9 MB · 运行内存 ~420–470 MB":"95M params (95,377,152) · 640-token context · KV-cache int8 weights 172.9 MB · RAM ~420–470 MB",
+  "30M 参数（30,286,464）· 上下文 512 tokens · KV-cache int8 权重约 69.5 MB · 支持算式候选自动修正":"30M params (30,286,464) · 512-token context · KV-cache int8 weights ~69.5 MB · auto candidate expression repair",
+  "95M 参数（95,377,152）· 上下文 512 tokens · 权重 173.6 MB · 运行内存 ~420–470 MB":"95M params (95,377,152) · 512-token context · weights 173.6 MB · RAM ~420–470 MB",
+  "强化工程、函数关系与百分比/分数题，以及工具失败后的重试纠错；带 KV 缓存增量解码。通用短题快答可切 NLA-Flash-2.0。":"Specialized for engineering, function/relation, and percentage/fraction problems, plus retry after tool failures; incremental KV-cache decoding. Switch to NLA-Flash-2.0 for quick everyday questions.",
+  "30M 轻量模型，侧重工具调用失败后的自我修正与算式重写；响应快、内存占用低，适合日常短题快答。":"Lightweight 30M model focused on self-correction and expression rewriting after tool failures. Fast and low-memory, ideal for quick everyday math.",
+  "早期专项版本（相遇、追及、多小问与水管分率题型），保留作历史对照，日常使用建议选 NLA-v2.3-Pro。":"Earlier specialist release (meet/chase, multi-part, and pipe-rate problems), kept for reference. For daily use, choose NLA-v2.3-Pro.",
   "固定榜单 · 留出 96 题（同题同管线）":"Fixed benchmark · 96 held-out items (same items & pipeline)",
   "会话记录":"Chats","模型介绍":"Model Info","账户":"Account","新建会话":"New Chat",
   "生成":"Generate","关闭":"Close","保存并关闭":"Save & Close","取消":"Cancel",
