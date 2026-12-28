@@ -106,14 +106,6 @@ DEFAULT_MODEL_CATALOG = {
         "max_new_tokens": 224,
         "ctx_len": 640,
     },
-    "95m-s4": {
-        "label": "NLA-v2.2-Pro (95M)",
-        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-s4/model95m.onnx",
-        "file": "95m-s4.onnx",
-        "profile": "v2",
-        "max_new_tokens": 128,
-        "ctx_len": 512,
-    },
 }
 
 _lock = threading.Lock()  # serializes inference AND model switches -> never two models in RAM at once
@@ -1514,7 +1506,7 @@ def model_path_for(mcfg: dict) -> str:
     return os.path.join(MODEL_DIR, fname)
 
 
-REMOVED_MODEL_IDS = {"95m-s6"}
+REMOVED_MODEL_IDS = {"95m-s6", "95m-s4"}
 
 
 def cleanup_stale_weights(keep_paths=None) -> None:
@@ -2621,13 +2613,13 @@ html[data-theme="light"] .klist{color:#475467}
       <h3>模型介绍</h3>
       <button class="btn ghost sm" id="closeModelInfo">关闭</button>
     </div>
-    <p class="mi-note">下方 96 题固定榜单为历史版本的同管线留出评测；当前使用 NLA-Flash-2.0-S10 (30M) 结构优先 + 回放恢复权重，采用新的 80 题公式留出集 + 60 题原 dev + 24 题重试评测口径，详见各卡片与下方说明。</p>
+    <p class="mi-note">所有卡片统一采用同一验证器规则与同一批冻结留出集（生成上限 max_new=160）：公式测试 80 题 · 原 dev 60 题 · 纠错标签 24 题 · Confirm 24 题 · Keyword 召回 165 题（det_expr），不再混用旧 96 题 IQ 榜单。</p>
     <div class="mi-grid">
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-Flash-2.0-S10 (30M)</span><span class="mcard-tag current">当前使用</span></div>
         <div class="mcard-params">30M 参数（30,286,464）· 上下文 512 tokens · KV-cache int8 权重 69.5 MB · 运行内存 ~140 MB · 结构优先 + 回放恢复权重（v30m-flash2-s10-recover）</div>
         <div class="mscore">
-          <div class="mscore-main"><span class="k">当前权重</span><span class="v">Flash S10-Recover</span></div>
+          <div class="mscore-main"><span class="k">权重版本</span><span class="v">Flash S10-Recover</span></div>
           <div class="mscore-items">
             <div class="mstat"><span class="k">公式测试</span><span class="v">17.5%</span></div>
             <div class="mstat"><span class="k">原 dev</span><span class="v">3.33%</span></div>
@@ -2642,13 +2634,13 @@ html[data-theme="light"] .klist{color:#475467}
         <div class="mcard-top"><span class="mcard-name">NLA-v2.4-Pro (95M)</span><span class="mcard-tag beta">历史版本</span></div>
         <div class="mcard-params">95M 参数（95,377,152）· 上下文 640 tokens · KV-cache int8 权重 172.9 MB · 运行内存 ~420–470 MB · S9 公式增强权重（v95m-s9）</div>
         <div class="mscore">
-          <div class="mscore-main"><span class="k">历史权重</span><span class="v">S9</span></div>
+          <div class="mscore-main"><span class="k">权重版本</span><span class="v">S9</span></div>
           <div class="mscore-items">
-            <div class="mstat"><span class="k">公式测试</span><span class="v">13.75%</span></div>
+            <div class="mstat"><span class="k">公式测试</span><span class="v">10.0%</span></div>
             <div class="mstat"><span class="k">原 dev</span><span class="v">11.67%</span></div>
             <div class="mstat"><span class="k">纠错标签</span><span class="v">62.5%</span></div>
             <div class="mstat"><span class="k">Confirm</span><span class="v">100%</span></div>
-            <div class="mstat"><span class="k">Keyword 召回</span><span class="v">89.5%</span></div>
+            <div class="mstat"><span class="k">Keyword 召回</span><span class="v">71.05%</span></div>
           </div>
         </div>
         <div class="mcard-pos"><b>适用场景</b>在 S7-R2 基础上继续训练公式与「关键词 + 条件 → 表达式」能力；原 dev 与工具失败重试表现强于当前 Flash，可在模型下拉框切换至 NLA-v2.4-Pro (95M) 使用。</div>
@@ -2657,13 +2649,13 @@ html[data-theme="light"] .klist{color:#475467}
         <div class="mcard-top"><span class="mcard-name">NLA-v2.3-Pro</span><span class="mcard-tag beta">历史版本</span></div>
         <div class="mcard-params">95M 参数（95,377,152）· 上下文 640 tokens · KV-cache int8 权重 172.9 MB · 运行内存 ~420–470 MB</div>
         <div class="mscore">
-          <div class="mscore-main"><span class="k">综合得分</span><span class="v">30.8</span></div>
+          <div class="mscore-main"><span class="k">权重版本</span><span class="v">S5（v95m-s5）</span></div>
           <div class="mscore-items">
-            <div class="mstat"><span class="k">中文真题</span><span class="v">0.0%</span></div>
-            <div class="mstat"><span class="k">英文留出</span><span class="v">0.0%</span></div>
-            <div class="mstat"><span class="k">GSM8K</span><span class="v">0.0%</span></div>
-            <div class="mstat"><span class="k">失败重试</span><span class="v">54.2%</span></div>
-            <div class="mstat"><span class="k">Confirm</span><span class="v">100.0%</span></div>
+            <div class="mstat"><span class="k">公式测试</span><span class="v">2.5%</span></div>
+            <div class="mstat"><span class="k">原 dev</span><span class="v">5.0%</span></div>
+            <div class="mstat"><span class="k">纠错标签</span><span class="v">62.5%</span></div>
+            <div class="mstat"><span class="k">Confirm</span><span class="v">100%</span></div>
+            <div class="mstat"><span class="k">Keyword 召回</span><span class="v">31.58%</span></div>
           </div>
         </div>
         <div class="mcard-pos"><b>适用场景</b>强化工程、函数关系与百分比/分数题，以及工具失败后的重试纠错；带 KV 缓存增量解码。通用短题快答可切 NLA-Flash-2.0。</div>
@@ -2672,31 +2664,16 @@ html[data-theme="light"] .klist{color:#475467}
         <div class="mcard-top"><span class="mcard-name">NLA-Flash-2.0</span><span class="mcard-tag fast">快速模型</span></div>
         <div class="mcard-params">30M 参数（30,286,464）· 上下文 512 tokens · KV-cache int8 权重约 69.5 MB · 支持算式候选自动修正</div>
         <div class="mscore">
-          <div class="mscore-main"><span class="k">综合得分</span><span class="v">34.5</span></div>
+          <div class="mscore-main"><span class="k">权重版本</span><span class="v">Flash-2.0（v30m-flash2）</span></div>
           <div class="mscore-items">
-            <div class="mstat"><span class="k">中文真题</span><span class="v">0.0%</span></div>
-            <div class="mstat"><span class="k">英文留出</span><span class="v">10.0%</span></div>
-            <div class="mstat"><span class="k">GSM8K</span><span class="v">0.0%</span></div>
-            <div class="mstat"><span class="k">失败重试</span><span class="v">62.5%</span></div>
-            <div class="mstat"><span class="k">Confirm</span><span class="v">100.0%</span></div>
+            <div class="mstat"><span class="k">公式测试</span><span class="v">2.5%</span></div>
+            <div class="mstat"><span class="k">原 dev</span><span class="v">3.33%</span></div>
+            <div class="mstat"><span class="k">纠错标签</span><span class="v">54.17%</span></div>
+            <div class="mstat"><span class="k">Confirm</span><span class="v">95.83%</span></div>
+            <div class="mstat"><span class="k">Keyword 召回</span><span class="v">55.26%</span></div>
           </div>
         </div>
         <div class="mcard-pos"><b>适用场景</b>30M 轻量模型，侧重工具调用失败后的自我修正与算式重写；响应快、内存占用低，适合日常短题快答。</div>
-      </div>
-      <div class="mcard">
-        <div class="mcard-top"><span class="mcard-name">NLA-v2.2-Pro</span><span class="mcard-tag beta">旧版对照</span></div>
-        <div class="mcard-params">95M 参数（95,377,152）· 上下文 512 tokens · 权重 173.6 MB · 运行内存 ~420–470 MB</div>
-        <div class="mscore">
-          <div class="mscore-main"><span class="k">综合得分</span><span class="v">17.7</span></div>
-          <div class="mscore-items">
-            <div class="mstat"><span class="k">中文真题</span><span class="v">0.0%</span></div>
-            <div class="mstat"><span class="k">英文留出</span><span class="v">0.0%</span></div>
-            <div class="mstat"><span class="k">GSM8K</span><span class="v">5.0%</span></div>
-            <div class="mstat"><span class="k">失败重试</span><span class="v">0.0%</span></div>
-            <div class="mstat"><span class="k">Confirm</span><span class="v">83.3%</span></div>
-          </div>
-        </div>
-        <div class="mcard-pos"><b>适用场景</b>早期专项版本（相遇、追及、多小问与水管分率题型），保留作历史对照，日常使用建议选 NLA-v2.4-Pro。</div>
       </div>
     </div>
     <div class="mi-sec">
@@ -3268,6 +3245,8 @@ const I18N_ZH={"云端账号（跨设备同步设置与 Key）":"Cloud account (
   "重试与确认":"Retry & confirm","20 分钟回放恢复后，24 题工具失败重试表达式 8.33% → 29.17%、修正标签 0% → 33.33%、Confirm 100%；原 dev 3.33%，弱于 95M S9（11.67% / 62.5%），可在下拉框切回 S9。":"After 20-minute recovery: 24-item retry expression 8.33% -> 29.17%, fix-tag 0% -> 33.33%, Confirm 100%; original dev 3.33%, weaker than 95M S9 (11.67% / 62.5%). Switch back to S9 via the dropdown.",
   "确定性 det_expr：165 题上 ungrounded_rate 0.0364、expected_kw_recall 0.7105、exact_match 0.897，零额外推理开销，不依赖子代理模型。":"Deterministic det_expr on 165 items: ungrounded_rate 0.0364, expected_kw_recall 0.7105, exact_match 0.897; zero extra inference cost and no sub-agent model needed.",
   "30M 轻量专用模型，不是通用大模型；答案以计算器校验后的 Expression 结果为准，纯算术题无需等待模型生成。":"A 30M task-specific model, not a general-purpose LLM. Final answers follow the calculator-verified Expression; pure arithmetic needs no model generation.",
+  "所有卡片统一采用同一验证器规则与同一批冻结留出集（生成上限 max_new=160）：公式测试 80 题 · 原 dev 60 题 · 纠错标签 24 题 · Confirm 24 题 · Keyword 召回 165 题（det_expr），不再混用旧 96 题 IQ 榜单。":"All cards use one verifier rule set and the same frozen holdout sets (max_new=160): formula 80, original dev 60, fix-tag 24, Confirm 24, and Keyword recall on 165 items (det_expr). The old 96-item IQ leaderboard is no longer mixed in.",
+  "权重版本":"Weights",
 };
 const I18N_PH={
   "输入数学问题（建议带数字条件的中文或英文应用题，或直接输入算式）…":"Enter a math problem (CN or EN word problem, or a plain expression)…",
