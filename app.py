@@ -1198,6 +1198,7 @@ def verify_attempt(text, question, strict_missing=True, extra_allowed=None,
         issues.append("stage_mismatch")
 
     # Hard Rule 1: formula structural skeleton
+    fv = None
     if expr_value is not None:
         fv = formula_structure_violation(question, expr)
         if fv:
