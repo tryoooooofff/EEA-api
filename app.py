@@ -90,8 +90,8 @@ DEFAULT_MODEL_CATALOG = {
     },
     "95m-s7": {
         "label": "NLA-v2.4-Pro (95M)",
-        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-s7/model95m.onnx",
-        "file": "95m-s7.onnx",
+        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-s9/model95m.onnx",
+        "file": "95m-s9.onnx",
         "profile": "v2",
         "max_new_tokens": 224,
         "ctx_len": 640,
