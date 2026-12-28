@@ -829,6 +829,58 @@ def parse_attempt(text):
     return fields, conds, n_lines
 
 
+# Deterministic Keyword decoding (det_expr): online single source of truth for the Keyword line.
+# Uses only question text and the model's own Expression; never modifies Expression/Verify/Answer.
+KW_DET_LEXICON = {
+    "-": ["余下", "剩下", "还剩", "借出", "拿走", "送走", "带走", "用去", "花掉", "卖出",
+          "吃掉", "喝掉", "去掉", "减少", "少了", "减去", "剩余", "损失", "消耗"],
+    "+": ["又来", "带来", "送来", "收到", "加入", "放入", "增加"],
+    "*": ["面积", "长方体", "正方体", "乘以"],
+    "/": ["每份", "效率", "分成", "均分", "速度", "平均", "除以"],
+}
+
+
+def _kw_dedup_top2(pairs):
+    picked = []
+    for w, op in pairs:
+        if any(w in p[0] or p[0] in w for p in picked):
+            continue
+        picked.append((w, op))
+        if len(picked) >= 2:
+            break
+    picked.sort(key=lambda x: -len(x[0]))
+    return picked
+
+
+def _kw_format(pairs):
+    if not pairs:
+        return "none"
+    return "; ".join(f"{w}→{op}" for w, op in pairs[:2])
+
+
+def det_keyword_label(question, model_output):
+    q = str(question or "")
+    m = re.search(r"(?m)^Expression:\s*(.+)$", str(model_output or ""))
+    expr = m.group(1).strip() if m else ""
+    ops = set(re.findall(r"[+\-*/]", expr))
+    if expr:
+        hits = [(w, op) for op, ws in KW_DET_LEXICON.items() if op in ops for w in ws if w in q]
+        hits.sort(key=lambda x: (-len(x[0]), x[0]))
+        return _kw_format(_kw_dedup_top2(hits))
+    return _kw_format(_kw_dedup_top2([(w, op) for op, ws in KW_DET_LEXICON.items() for w in ws if w in q]))
+
+
+def apply_det_keyword(question, model_output):
+    label = det_keyword_label(question, model_output)
+    s = str(model_output or "")
+    if re.search(r"(?m)^\s*Keyword\s*:.*$", s):
+        return re.sub(r"(?m)^(\s*)Keyword\s*:.*$", lambda m: f"{m.group(1)}Keyword: {label}", s, count=1)
+    m = re.search(r"(?m)^Expression:[^\n]*$", s)
+    if m:
+        return s[:m.end()] + f"\nKeyword: {label}" + s[m.end():]
+    return s.rstrip("\n") + f"\nKeyword: {label}"
+
+
 def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
     fields, conds, n_lines = parse_attempt(text)
     non_dist = [c for c in conds if not c[2]]
@@ -1862,6 +1914,8 @@ def run_inference(question: str, mode: str = "v2", emit=None):
         chg1 = None
         if v1["verdict"] != "PASS":
             a1, v1, chg1 = improve_attempt_expression(a1, q_text, strict_missing=strict_missing, extra_allowed=extra_allowed)
+        a1 = apply_det_keyword(q_text, a1)
+        say({"type": "attempt_text", "round": r1, "text": a1})
         val1, alt1, src1 = pick_from_verify(v1)
         tier1 = cand_tier(v1, src1)
         v_label1 = "PASS" if v1["verdict"] == "PASS" else ("CALC" if v1["expr_value"] is not None else "FAIL")
@@ -1889,6 +1943,8 @@ def run_inference(question: str, mode: str = "v2", emit=None):
             if v2["verdict"] != "PASS":
                 a2, v2, chg2 = improve_attempt_expression(a2, q_text, strict_missing=strict_missing,
                                                          extra_allowed=extra_allowed, prev_text=a1)
+            a2 = apply_det_keyword(q_text, a2)
+            say({"type": "attempt_text", "round": r2, "text": a2})
             val2, alt2, src2 = pick_from_verify(v2)
             tier2 = cand_tier(v2, src2)
             v_label2 = "PASS" if v2["verdict"] == "PASS" else ("CALC" if v2["expr_value"] is not None else "FAIL")
@@ -2381,29 +2437,50 @@ function getKey(){return localStorage.getItem("eea_key")||"";}
 function setKey(k){localStorage.setItem("eea_key",k); refreshKeyShort();}
 function refreshKeyShort(){const k=getKey(); $("keyShort").textContent=k?(k.length>14?k.slice(0,7)+"…"+k.slice(-4):k):"未设置";}
 function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
-const KW_TRAP=new Set(["每","同时","单独","合作","一共","共有","走了","出发","百分之","几分之几","周长","总计","合计"]);
-function cleanKeywordLine(l,q){
-  const m=/^(\s*Keyword\s*:\s*)(.*)$/.exec(l);
-  if(!m) return l;
-  const qq=String(q||"");
-  if(!qq) return null;
-  const parts=String(m[2]||"").split(/;\s*/).filter(Boolean).filter(p=>{
-    const w=String(p).split("→")[0].trim();
-    return w && !KW_TRAP.has(w) && qq.includes(w);
-  });
-  if(!parts.length) return null;
-  return m[1]+parts.join("; ");
+const KW_DET_LEXICON=[
+  ["-",["余下","剩下","还剩","借出","拿走","送走","带走","用去","花掉","卖出","吃掉","喝掉","去掉","减少","少了","减去","剩余","损失","消耗"]],
+  ["+",["又来","带来","送来","收到","加入","放入","增加"]],
+  ["*",["面积","长方体","正方体","乘以"]],
+  ["/",["每份","效率","分成","均分","速度","平均","除以"]]
+];
+function kwDedupTop2(pairs){
+  const picked=[];
+  for(const [w,op] of pairs){
+    if(picked.some(p=>p[0].includes(w)||w.includes(p[0]))) continue;
+    picked.push([w,op]);
+    if(picked.length>=2) break;
+  }
+  picked.sort((a,b)=>b[0].length-a[0].length);
+  return picked;
+}
+function kwFormat(pairs){ return pairs.length?pairs.slice(0,2).map(p=>p[0]+"→"+p[1]).join("; "):"none"; }
+function detKeywordLabel(q,text){
+  const qq=String(q||""), m=/^Expression:\s*([^\n]+)/m.exec(String(text||""));
+  const expr=m?m[1].trim():"";
+  if(expr){
+    const ops=new Set(expr.match(/[+\-*/]/g)||[]), hits=[];
+    for(const [op,ws] of KW_DET_LEXICON){ if(!ops.has(op)) continue; for(const w of ws){ if(qq.includes(w)) hits.push([w,op]); } }
+    hits.sort((a,b)=>(b[0].length-a[0].length)||(a[0]<b[0]?-1:a[0]>b[0]?1:0));
+    return kwFormat(kwDedupTop2(hits));
+  }
+  const all=[];
+  for(const [op,ws] of KW_DET_LEXICON){ for(const w of ws){ if(qq.includes(w)) all.push([w,op]); } }
+  return kwFormat(kwDedupTop2(all));
+}
+function applyDetKeyword(q,text){
+  const label=detKeywordLabel(q,text), s=String(text||"");
+  if(/^[ \t]*Keyword[ \t]*:[^\n]*$/m.test(s)){
+    return s.replace(/^([ \t]*)Keyword[ \t]*:[^\n]*$/m,(m,g1)=>g1+"Keyword: "+label);
+  }
+  const m=/^Expression:[^\n]*$/m.exec(s);
+  if(m) return s.slice(0,m.index+m[0].length)+"\nKeyword: "+label+s.slice(m.index+m[0].length);
+  return s.replace(/\n+$/,"")+"\nKeyword: "+label;
 }
 function displayText(t,q){
-  const lines=String(t==null?"":t).split("\n"), out=[];
+  const s=applyDetKeyword(q,t); const lines=String(s==null?"":s).split("\n"), out=[];
   for(let i=0;i<lines.length;i++){
     const l=lines[i];
     if(/^\s*Answer\s*:/.test(l)) continue;
-    if(/^\s*Keyword\s*:/.test(l)){
-      const cl=cleanKeywordLine(l,q);
-      if(cl) out.push(cl);
-      continue;
-    }
     if(i===lines.length-1){
       const trimmed=l.replace(/^\s+/,"");
       if(trimmed.length>0 && "Answer:".startsWith(trimmed)) continue;
@@ -2555,6 +2632,9 @@ function addAssistantCard(){
     }else if(ev.type==="delta"){
       const R=ensureRound(ev.round);
       R.text+=ev.text||""; R.body.textContent=displayText(R.text,curQuestion); R.body.scrollTop=R.body.scrollHeight;
+    }else if(ev.type==="attempt_text"){
+      const R=ensureRound(ev.round);
+      R.text=ev.text||""; R.body.textContent=displayText(R.text,curQuestion); R.body.scrollTop=R.body.scrollHeight;
     }else if(ev.type==="verify"){
       const R=ensureRound(ev.round);
       R.think.classList.remove("typing");
