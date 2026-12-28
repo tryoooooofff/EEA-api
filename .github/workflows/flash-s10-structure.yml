@@ -27,6 +27,10 @@ on:
         description: "Baseline ONNX release tag"
         required: false
         default: "v30m-flash2"
+      ref_data_tag:
+        description: "Frozen dev/formula_dev/keyword_dev release tag"
+        required: false
+        default: "flash-s10-data"
       seconds:
         description: "Training seconds budget (1h = 3600)"
         required: false
@@ -171,7 +175,7 @@ jobs:
           gh release download "$TAG" -R tryoooooofff/EEA -p model.pt -D /tmp/cand --clobber
           gh release download "${{ inputs.base_ckpt_tag }}" -R tryoooooofff/EEA -p model.pt -D /tmp/base --clobber
           gh release download "${{ inputs.base_onnx_tag }}" -R "${{ inputs.base_onnx_repo }}" -p model30m.onnx -D /tmp/base --clobber
-          gh release download "${{ inputs.data_tag }}" -R tryoooooofff/EEA \
+          gh release download "${{ inputs.ref_data_tag }}" -R tryoooooofff/EEA \
             -p dev.jsonl -p keyword_dev.jsonl -p formula_dev.jsonl -D /tmp/ref --clobber
           gh release download pro-s7-r2-data -R tryoooooofff/EEA -p confirm_check.jsonl -D /tmp/ref --clobber
 
