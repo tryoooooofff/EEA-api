@@ -18,6 +18,9 @@ on:
       skip_verifier:
         description: Reuse kw_verifier.pt already uploaded in posttrain-95m-s8-kw
         default: "false"
+      skip_sft:
+        description: Reuse model.pt already uploaded in posttrain-95m-s8-kw (eval-only rerun)
+        default: "false"
 
 permissions:
   contents: write
@@ -88,6 +91,7 @@ jobs:
           echo "VERIFIER_UPLOADED"
 
   kw-sft:
+    if: ${{ inputs.skip_sft != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 210
     steps:
@@ -200,7 +204,7 @@ jobs:
 
   kw-eval:
     needs: [kw-sft, kw-verifier]
-    if: ${{ !cancelled() && needs.kw-sft.result == 'success' && (needs.kw-verifier.result == 'success' || needs.kw-verifier.result == 'skipped') }}
+    if: ${{ !cancelled() && (needs.kw-sft.result == 'success' || (inputs.skip_sft == 'true' && needs.kw-sft.result == 'skipped')) && (needs.kw-verifier.result == 'success' || needs.kw-verifier.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -250,44 +254,66 @@ jobs:
             --dev /tmp/ref/dev.jsonl --out /tmp/s8eval/model95m.onnx --summary /tmp/s8eval/s8_onnx_eval.json \
             --n_eval 60 --n_retry 24 --baseline_onnx /tmp/s5base/model95m.onnx
 
-      - name: Single-pass keyword (165) + confirm (24) + sub-agent loop eval
+      - name: Single-pass keyword + deterministic Keyword decoding + confirm + sub-agent loop eval
         run: |
           D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
           cd /tmp/s8eval
           PYTHONPATH="$D/m15_16_2_44" python -u "$D/m15_16_2_44/eval_keyword_s7.py" \
             --onnx model95m.onnx --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
             --kw_dev /tmp/ref/keyword_dev.jsonl --out s8_keyword_eval.json --limit 165 --threads 4
+          PYTHONPATH="$D/m15_16_2_44" python -u "$D/m15_16_2_44/eval_keyword_det_s8.py" \
+            --onnx model95m.onnx --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --kw_dev /tmp/ref/keyword_dev.jsonl --out s8_keyword_det_eval.json \
+            --verifier /tmp/s8rel/kw_verifier.pt --limit 165 --threads 4
           PYTHONPATH="$D/m15_16_2_44" python -u "$D/m15_16_2_44/eval_confirm_s7r2.py" \
             --onnx model95m.onnx --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
             --confirm_dev /tmp/ref/confirm_check.jsonl --out s8_confirm_eval.json --ctx_len 640 --max_new 32 --threads 4
           PYTHONPATH="$D/m15_16_2_44" python -u "$D/m15_16_2_44/kw_loop_eval.py" \
             --onnx model95m.onnx --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
             --verifier /tmp/s8rel/kw_verifier.pt --kw_dev /tmp/ref/keyword_dev.jsonl \
-            --out kw_loop_eval.json --limit 165 --threads 4
+            --out kw_loop_eval.json --limit 165 --threads 4 || echo "WARN: kw_loop_eval.py failed (non-fatal)"
 
       - name: Upload artifacts and summary
         env:
           GH_TOKEN: ${{ secrets.EEA_PAT }}
         run: |
           TAG="posttrain-95m-s8-kw"
-          gh release upload "$TAG" -R tryoooooofff/EEA \
-            /tmp/s8eval/model95m.onnx /tmp/s8eval/s8_onnx_eval.json /tmp/s8eval/s8_keyword_eval.json \
-            /tmp/s8eval/s8_confirm_eval.json /tmp/s8eval/kw_loop_eval.json \
-            /tmp/ref/s7_onnx_eval.json /tmp/ref/s7_keyword_eval.json --clobber
+          FILES=()
+          for f in \
+            /tmp/s8eval/model95m.onnx \
+            /tmp/s8eval/s8_onnx_eval.json \
+            /tmp/s8eval/s8_keyword_eval.json \
+            /tmp/s8eval/s8_keyword_det_eval.json \
+            /tmp/s8eval/s8_confirm_eval.json \
+            /tmp/s8eval/kw_loop_eval.json \
+            /tmp/ref/s7_onnx_eval.json \
+            /tmp/ref/s7_keyword_eval.json; do
+            [ -f "$f" ] && FILES+=("$f")
+          done
+          echo "Uploading ${#FILES[@]} artifacts to $TAG (eval only, model NOT published)"
+          gh release upload "$TAG" -R tryoooooofff/EEA "${FILES[@]}" --clobber
           python - <<'EOF'
-          import json
+          import json, os
           E = "/tmp/s8eval/"
-          s = json.load(open(E + "s8_onnx_eval.json"))
-          k = json.load(open(E + "s8_keyword_eval.json"))
-          l = json.load(open(E + "kw_loop_eval.json"))
-          c = json.load(open(E + "s8_confirm_eval.json"))
-          s7s = json.load(open("/tmp/ref/s7_onnx_eval.json"))
-          s7k = json.load(open("/tmp/ref/s7_keyword_eval.json"))
-          print("=== SUMMARY ===")
+          def load(p):
+              return json.load(open(p)) if os.path.exists(p) else {}
+          s = load(E + "s8_onnx_eval.json")
+          k = load(E + "s8_keyword_eval.json")
+          d = load(E + "s8_keyword_det_eval.json")
+          l = load(E + "kw_loop_eval.json")
+          c = load(E + "s8_confirm_eval.json")
+          s7s = load("/tmp/ref/s7_onnx_eval.json")
+          s7k = load("/tmp/ref/s7_keyword_eval.json")
+          KW_KEYS = ("ungrounded_rate", "expected_kw_recall", "op_consistent_rate", "exact_match_rate", "hint_rate")
+          print("=== SUMMARY (eval only; version stays NLA-v2.4-Pro (95M) / v2.4pro, NOT published) ===")
           print("S8 ability:", json.dumps({x: s.get(x) for x in ("pipeline_trusted_acc", "round1_trusted_acc", "retry_expr_acc", "retry_fix_tag_acc", "top1_agree", "kv_parity", "long_ctx_600_ok")}))
           print("S7R2 ability ref:", json.dumps({x: s7s.get(x) for x in ("pipeline_trusted_acc", "round1_trusted_acc", "retry_expr_acc", "retry_fix_tag_acc")}))
-          print("S8 single-pass KW:", json.dumps({x: k.get(x) for x in ("kw_line_present_rate", "ungrounded_rate", "expected_kw_recall", "op_consistent_rate", "exact_match_rate", "hint_rate")}))
-          print("S7R2 KW ref:", json.dumps({x: s7k.get(x) for x in ("kw_line_present_rate", "ungrounded_rate", "expected_kw_recall", "op_consistent_rate", "exact_match_rate", "hint_rate")}))
-          print("LOOP:", json.dumps({x: l.get(x) for x in ("tau", "rewrite_trigger_rate", "round1_raw", "loop_raw", "loop_plus_grounding_filter")}, ensure_ascii=False))
+          print("S8 KW raw single-pass:", json.dumps({x: k.get(x) for x in KW_KEYS}))
+          print("S7R2 KW ref:", json.dumps({x: s7k.get(x) for x in KW_KEYS}))
+          for m, mm in (d.get("modes") or {}).items():
+              print(f"S8 KW mode {m}:", json.dumps({x: mm.get(x) for x in KW_KEYS}))
+          if l:
+              print("LOOP raw1/loop/filt ungrounded:", [l.get(x, {}).get("ungrounded_rate") for x in ("round1_raw", "loop_raw", "loop_plus_grounding_filter")])
+              print("LOOP raw1/loop/filt recall:", [l.get(x, {}).get("expected_kw_recall") for x in ("round1_raw", "loop_raw", "loop_plus_grounding_filter")])
           print("CONFIRM:", json.dumps({x: c.get(x) for x in ("confirm_rate", "confirm_ok")}))
           EOF
