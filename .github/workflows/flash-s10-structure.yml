@@ -15,6 +15,18 @@ on:
         description: "Private output release tag on private EEA"
         required: false
         default: "flash-v2-s10"
+      base_ckpt_tag:
+        description: "Baseline checkpoint release tag on private EEA (for model_config)"
+        required: false
+        default: "flash-v2-final"
+      base_onnx_repo:
+        description: "Repo hosting baseline ONNX"
+        required: false
+        default: "tryoooooofff/EEA-api"
+      base_onnx_tag:
+        description: "Baseline ONNX release tag"
+        required: false
+        default: "v30m-flash2"
       seconds:
         description: "Training seconds budget (1h = 3600)"
         required: false
@@ -157,8 +169,8 @@ jobs:
           TAG="${{ inputs.out_tag }}"
           mkdir -p /tmp/cand /tmp/base /tmp/ref
           gh release download "$TAG" -R tryoooooofff/EEA -p model.pt -D /tmp/cand --clobber
-          gh release download "${{ inputs.init_tag }}" -R tryoooooofff/EEA -p model.pt -D /tmp/base --clobber
-          gh release download v30m-flash2 -R tryoooooofff/EEA-api -p model30m.onnx -D /tmp/base --clobber
+          gh release download "${{ inputs.base_ckpt_tag }}" -R tryoooooofff/EEA -p model.pt -D /tmp/base --clobber
+          gh release download "${{ inputs.base_onnx_tag }}" -R "${{ inputs.base_onnx_repo }}" -p model30m.onnx -D /tmp/base --clobber
           gh release download "${{ inputs.data_tag }}" -R tryoooooofff/EEA \
             -p dev.jsonl -p keyword_dev.jsonl -p formula_dev.jsonl -D /tmp/ref --clobber
           gh release download pro-s7-r2-data -R tryoooooofff/EEA -p confirm_check.jsonl -D /tmp/ref --clobber
