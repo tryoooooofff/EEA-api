@@ -2653,7 +2653,7 @@ html[data-theme="light"] .klist{color:#475467}
           <div class="mscore-items">
             <div class="mstat"><span class="k">公式测试</span><span class="v">2.5%</span></div>
             <div class="mstat"><span class="k">原 dev</span><span class="v">5.0%</span></div>
-            <div class="mstat"><span class="k">纠错标签</span><span class="v">62.5%</span></div>
+            <div class="mstat"><span class="k">纠错标签</span><span class="v">41.67%</span></div>
             <div class="mstat"><span class="k">Confirm</span><span class="v">100%</span></div>
             <div class="mstat"><span class="k">Keyword 召回</span><span class="v">31.58%</span></div>
           </div>
