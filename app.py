@@ -88,7 +88,17 @@ DEFAULT_MODEL_CATALOG = {
         "max_new_tokens": 160,
         "ctx_len": 512,
     },
+    # Active production slot. Keep id "95m-s7" for Enzonic DEFAULT_MODEL_ID compatibility;
+    # currently serves NLA-Flash-2.0-S10 (30M) recovered weights.
     "95m-s7": {
+        "label": "NLA-Flash-2.0-S10 (30M)",
+        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v30m-flash2-s10-recover/model30m_flash2_s10_recover.onnx",
+        "file": "model30m_flash2_s10_recover.onnx",
+        "profile": "v2",
+        "max_new_tokens": 160,
+        "ctx_len": 512,
+    },
+    "95m-s9": {
         "label": "NLA-v2.4-Pro (95M)",
         "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-s9/model95m.onnx",
         "file": "95m-s9.onnx",
@@ -109,7 +119,7 @@ DEFAULT_MODEL_CATALOG = {
 _lock = threading.Lock()  # serializes inference AND model switches -> never two models in RAM at once
 _session = None
 _sp = None
-_active_model_id = os.environ.get("DEFAULT_MODEL_ID", "95m-v2")
+_active_model_id = os.environ.get("DEFAULT_MODEL_ID", "95m-s7")
 _loaded_model_id = None
 _last_switch_ts = 0.0
 _last_issue = 0.0
@@ -2500,8 +2510,10 @@ html[data-theme="light"] .klist{color:#475467}
         <div class="spacer"></div>
         <button class="btn ghost sm" id="stopBtn" style="display:none">停止</button>
         <select id="modelSel" title="切换推理模型（切换时先释放旧模型内存）">
-          <option value="95m-v2">NLA-v2.3-Pro (95M)</option>
+          <option value="95m-s7">NLA-Flash-2.0-S10 (30M)</option>
+          <option value="95m-s9">NLA-v2.4-Pro (95M)</option>
           <option value="30m-flash">NLA-Flash-2.0 (30M)</option>
+          <option value="95m-v2">NLA-v2.3-Pro (95M)</option>
         </select>
         <button class="send-arrow" id="sendBtn" title="发送" aria-label="发送"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg></button>
       </div>
@@ -2609,13 +2621,28 @@ html[data-theme="light"] .klist{color:#475467}
       <h3>模型介绍</h3>
       <button class="btn ghost sm" id="closeModelInfo">关闭</button>
     </div>
-    <p class="mi-note">下方 96 题固定榜单为历史版本的同管线留出评测；当前 NLA-v2.4-Pro (95M) 已升级为 S9 公式增强权重，采用新的 80 题公式留出集 + 60 题原 dev 评测口径，详见各卡片与下方说明。</p>
+    <p class="mi-note">下方 96 题固定榜单为历史版本的同管线留出评测；当前使用 NLA-Flash-2.0-S10 (30M) 结构优先 + 回放恢复权重，采用新的 80 题公式留出集 + 60 题原 dev + 24 题重试评测口径，详见各卡片与下方说明。</p>
     <div class="mi-grid">
       <div class="mcard">
-        <div class="mcard-top"><span class="mcard-name">NLA-v2.4-Pro (95M)</span><span class="mcard-tag current">当前使用</span></div>
+        <div class="mcard-top"><span class="mcard-name">NLA-Flash-2.0-S10 (30M)</span><span class="mcard-tag current">当前使用</span></div>
+        <div class="mcard-params">30M 参数（30,286,464）· 上下文 512 tokens · KV-cache int8 权重 69.5 MB · 运行内存 ~140 MB · 结构优先 + 回放恢复权重（v30m-flash2-s10-recover）</div>
+        <div class="mscore">
+          <div class="mscore-main"><span class="k">当前权重</span><span class="v">Flash S10-Recover</span></div>
+          <div class="mscore-items">
+            <div class="mstat"><span class="k">公式测试</span><span class="v">17.5%</span></div>
+            <div class="mstat"><span class="k">原 dev</span><span class="v">3.33%</span></div>
+            <div class="mstat"><span class="k">纠错标签</span><span class="v">33.33%</span></div>
+            <div class="mstat"><span class="k">Confirm</span><span class="v">100%</span></div>
+            <div class="mstat"><span class="k">Keyword 召回</span><span class="v">71.05%</span></div>
+          </div>
+        </div>
+        <div class="mcard-pos"><b>适用场景</b>30M 轻量模型，在 Flash-2.0 上做结构复杂度优先 + 损坏首试定向补全训练，再用 20 分钟重试/确认回放恢复纠错格式；公式测试由 2.5% 提升至 17.5%，响应快、内存低。适合面积/周长类公式题与短题快答；复杂应用题请用验证器反馈并人工复核列式。</div>
+      </div>
+      <div class="mcard">
+        <div class="mcard-top"><span class="mcard-name">NLA-v2.4-Pro (95M)</span><span class="mcard-tag beta">历史版本</span></div>
         <div class="mcard-params">95M 参数（95,377,152）· 上下文 640 tokens · KV-cache int8 权重 172.9 MB · 运行内存 ~420–470 MB · S9 公式增强权重（v95m-s9）</div>
         <div class="mscore">
-          <div class="mscore-main"><span class="k">当前权重</span><span class="v">S9</span></div>
+          <div class="mscore-main"><span class="k">历史权重</span><span class="v">S9</span></div>
           <div class="mscore-items">
             <div class="mstat"><span class="k">公式测试</span><span class="v">13.75%</span></div>
             <div class="mstat"><span class="k">原 dev</span><span class="v">11.67%</span></div>
@@ -2624,7 +2651,7 @@ html[data-theme="light"] .klist{color:#475467}
             <div class="mstat"><span class="k">Keyword 召回</span><span class="v">89.5%</span></div>
           </div>
         </div>
-        <div class="mcard-pos"><b>适用场景</b>在 S7-R2 基础上继续训练公式与「关键词 + 条件 → 表达式」能力，长方形/正方形面积等基础公式明显增强；配合确定性 Keyword 解码，题面外幻觉词基本消除。适合带明确面积、周长、平均数条件的中文/英文应用题与直接算式。</div>
+        <div class="mcard-pos"><b>适用场景</b>在 S7-R2 基础上继续训练公式与「关键词 + 条件 → 表达式」能力；原 dev 与工具失败重试表现强于当前 Flash，可在模型下拉框切换至 NLA-v2.4-Pro (95M) 使用。</div>
       </div>
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-v2.3-Pro</span><span class="mcard-tag beta">历史版本</span></div>
@@ -2682,14 +2709,14 @@ html[data-theme="light"] .klist{color:#475467}
       </div>
     </div>
     <div class="mi-sec">
-      <h4>当前版本能力与边界（S9 实测）</h4>
+      <h4>当前版本能力与边界（Flash S10-Recover 实测）</h4>
       <ul class="mi-bullets">
-        <li><b>公式能力</b>80 题公式留出集 3.75% → 13.75%（3.7 倍）；其中正方形/平行四边形面积 20% → 70%、长方形面积 0% → 40%。</li>
-        <li><b>已知短板</b>等差数列、三角形/梯形面积、长方体表面积与体积在 80 题公式测试中仍为 0%；复杂多步公式请人工复核列式。</li>
-        <li><b>纠错退化</b>工具失败重试的修正标签准确率由 91.67% 降到 62.5%，60 题原 dev 由 13.33% 降到 11.67%；报错后建议再试一次或对照条件手算校验。</li>
-        <li><b>关键词解码</b>确定性 det_expr：165 题上 ungrounded_rate 0.0303、expected_kw_recall 0.8947、exact_match 0.9455，零额外推理开销，不依赖子代理模型。</li>
+        <li><b>公式能力</b>80 题公式留出集 2.5% → 17.5%（7 倍）；其中圆 0% → 40%、长方形 0% → 40%、正方形/平行四边形 20% → 60%，140 题合计（60 原 dev + 80 公式）11.43%。</li>
+        <li><b>已知短板</b>等差数列、三角形/梯形面积、长方体体积在 80 题公式测试中仍为 0%；复杂多步公式请人工复核列式。</li>
+        <li><b>重试与确认</b>20 分钟回放恢复后，24 题工具失败重试表达式 8.33% → 29.17%、修正标签 0% → 33.33%、Confirm 100%；原 dev 3.33%，弱于 95M S9（11.67% / 62.5%），可在下拉框切回 S9。</li>
+        <li><b>关键词解码</b>确定性 det_expr：165 题上 ungrounded_rate 0.0364、expected_kw_recall 0.7105、exact_match 0.897，零额外推理开销，不依赖子代理模型。</li>
         <li><b>结构常数</b>公式固有权重常数 {0.5, 1, 2, 3, 4, 6} 与单位换算常数 {10, 60, 100, 1000} 允许出现在 Expression 中；题目特定数字仍必须来自题干条件。</li>
-        <li><b>模型定位</b>95M 轻量专用模型，不是通用大模型；答案以计算器校验后的 Expression 结果为准，纯算术题无需等待模型生成。</li>
+        <li><b>模型定位</b>30M 轻量专用模型，不是通用大模型；答案以计算器校验后的 Expression 结果为准，纯算术题无需等待模型生成。</li>
       </ul>
     </div>
   </div>
@@ -3231,6 +3258,16 @@ const I18N_ZH={"云端账号（跨设备同步设置与 Key）":"Cloud account (
   "关键词解码":"Keyword decoding","确定性 det_expr：165 题上 ungrounded_rate 0.0303、expected_kw_recall 0.8947、exact_match 0.9455，零额外推理开销，不依赖子代理模型。":"Deterministic det_expr on 165 items: ungrounded_rate 0.0303, expected_kw_recall 0.8947, exact_match 0.9455; zero extra inference cost and no sub-agent model needed.",
   "结构常数":"Structural constants","公式固有权重常数 {0.5, 1, 2, 3, 4, 6} 与单位换算常数 {10, 60, 100, 1000} 允许出现在 Expression 中；题目特定数字仍必须来自题干条件。":"Formula constants {0.5, 1, 2, 3, 4, 6} and unit-conversion constants {10, 60, 100, 1000} are allowed in Expression; problem-specific numbers must still come from the prompt conditions.",
   "模型定位":"Model positioning","95M 轻量专用模型，不是通用大模型；答案以计算器校验后的 Expression 结果为准，纯算术题无需等待模型生成。":"A 95M task-specific model, not a general-purpose LLM. Final answers follow the calculator-verified Expression; pure arithmetic needs no model generation.",
+  "下方 96 题固定榜单为历史版本的同管线留出评测；当前使用 NLA-Flash-2.0-S10 (30M) 结构优先 + 回放恢复权重，采用新的 80 题公式留出集 + 60 题原 dev + 24 题重试评测口径，详见各卡片与下方说明。":"The 96-item fixed benchmark below reflects historical versions on the same pipeline. Current NLA-Flash-2.0-S10 (30M) uses structure-first + recovery weights, evaluated on an 80-item formula holdout + 60-item original dev + 24-item retry suite; see the cards and notes below.",
+  "30M 参数（30,286,464）· 上下文 512 tokens · KV-cache int8 权重 69.5 MB · 运行内存 ~140 MB · 结构优先 + 回放恢复权重（v30m-flash2-s10-recover）":"30M params (30,286,464) · 512-token context · KV-cache int8 weights 69.5 MB · RAM ~140 MB · structure-first + recovery weights (v30m-flash2-s10-recover)",
+  "在 Flash-2.0 上做结构复杂度优先 + 损坏首试定向补全训练，再用 20 分钟重试/确认回放恢复纠错格式；公式测试由 2.5% 提升至 17.5%，响应快、内存低。适合面积/周长类公式题与短题快答；复杂应用题请用验证器反馈并人工复核列式。":"Trained from Flash-2.0 with structure-first + corrupted-first-attempt targeted repair, followed by a 20-minute retry/confirm recovery stage; formula holdout improved 2.5% -> 17.5%, fast and low-memory. Best for area/perimeter formula problems and short questions; cross-check complex multi-step expressions manually.",
+  "历史权重":"Historical weights","在 S7-R2 基础上继续训练公式与「关键词 + 条件 → 表达式」能力；原 dev 与工具失败重试表现强于当前 Flash，可在模型下拉框切换至 NLA-v2.4-Pro (95M) 使用。":"Further trained from S7-R2 on formulas and keyword+condition -> Expression; stronger on original dev and tool-failure retry than the current Flash. Switch to NLA-v2.4-Pro (95M) in the model dropdown to use it.",
+  "当前版本能力与边界（Flash S10-Recover 实测）":"Current capabilities & limits (Flash S10-Recover measured)",
+  "80 题公式留出集 2.5% → 17.5%（7 倍）；其中圆 0% → 40%、长方形 0% → 40%、正方形/平行四边形 20% → 60%，140 题合计（60 原 dev + 80 公式）11.43%。":"80-item formula holdout improved 2.5% -> 17.5% (7x); circle 0% -> 40%, rectangle 0% -> 40%, square/parallelogram 20% -> 60%; combined 140-item (60 dev + 80 formula) 11.43%.",
+  "等差数列、三角形/梯形面积、长方体体积在 80 题公式测试中仍为 0%；复杂多步公式请人工复核列式。":"Arithmetic sequences, triangle/trapezoid area, and cuboid volume remain at 0% on the 80-item formula holdout; double-check complex multi-step formulas manually.",
+  "重试与确认":"Retry & confirm","20 分钟回放恢复后，24 题工具失败重试表达式 8.33% → 29.17%、修正标签 0% → 33.33%、Confirm 100%；原 dev 3.33%，弱于 95M S9（11.67% / 62.5%），可在下拉框切回 S9。":"After 20-minute recovery: 24-item retry expression 8.33% -> 29.17%, fix-tag 0% -> 33.33%, Confirm 100%; original dev 3.33%, weaker than 95M S9 (11.67% / 62.5%). Switch back to S9 via the dropdown.",
+  "确定性 det_expr：165 题上 ungrounded_rate 0.0364、expected_kw_recall 0.7105、exact_match 0.897，零额外推理开销，不依赖子代理模型。":"Deterministic det_expr on 165 items: ungrounded_rate 0.0364, expected_kw_recall 0.7105, exact_match 0.897; zero extra inference cost and no sub-agent model needed.",
+  "30M 轻量专用模型，不是通用大模型；答案以计算器校验后的 Expression 结果为准，纯算术题无需等待模型生成。":"A 30M task-specific model, not a general-purpose LLM. Final answers follow the calculator-verified Expression; pure arithmetic needs no model generation.",
 };
 const I18N_PH={
   "输入数学问题（建议带数字条件的中文或英文应用题，或直接输入算式）…":"Enter a math problem (CN or EN word problem, or a plain expression)…",
