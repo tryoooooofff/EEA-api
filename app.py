@@ -733,6 +733,12 @@ def safe_calc(expr):
     return ev(tree)
 
 
+def _json_default(o):
+    if isinstance(o, Fraction):
+        return float(o)
+    raise TypeError(f"Object of type {type(o).__name__} is not JSON serializable")
+
+
 def num_str(v):
     f = float(v)
     if abs(f - round(f)) < 1e-9:
@@ -1855,10 +1861,11 @@ def run_inference(question: str, mode: str = "v2", emit=None):
             ok, err = True, None
         except Exception as e:
             res, ok, err = None, False, str(e)[:120]
-        say({"type": "tool_result", "round": 1, "ok": ok, "result": res, "error": err, "feedback": "calculator direct"})
+        res_num = float(res) if ok else None
+        say({"type": "tool_result", "round": 1, "ok": ok, "result": res_num, "error": err, "feedback": "calculator direct"})
         say({"type": "final", "answer": num_str(res) if ok else None, "verified": ok, "self_corrected": False,
              "rounds": 1, "reason": None if ok else "calc_error", "candidate_answer": None,
-             "trace": {"expression": q_clean, "tool_result": res}, "usage": usage_dict()})
+             "trace": {"expression": q_clean, "tool_result": res_num}, "usage": usage_dict()})
         return
 
     if mode == "raw":
@@ -3348,7 +3355,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, code, obj, extra_headers=None):
         import gzip
-        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(obj, ensure_ascii=False, default=_json_default).encode("utf-8")
         use_gz = len(body) > 256 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -3450,7 +3457,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def _sse(self, ev):
-        raw = ("data: " + json.dumps(ev, ensure_ascii=False) + "\n\n").encode("utf-8")
+        raw = ("data: " + json.dumps(ev, ensure_ascii=False, default=_json_default) + "\n\n").encode("utf-8")
         try:
             self.wfile.write(raw)
             self.wfile.flush()
