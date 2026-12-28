@@ -697,8 +697,9 @@ Bin = {
     ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
     ast.Div: operator.truediv, ast.Pow: operator.pow,
 }
-# Universal unit-conversion constants allowed in expressions (not problem conditions).
-EXPR_CONSTANTS = {10.0, 60.0, 100.0, 1000.0}
+# Universal unit-conversion and formula structural constants allowed in expressions (not problem conditions).
+# 0.5/2: halving (triangle/series area-sum), 1: unit index offset (n-1), 3/4/6: geometric face/side multiplicities.
+EXPR_CONSTANTS = {0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 10.0, 60.0, 100.0, 1000.0}
 
 IDENT_MARKERS = (
     "编号", "号", "批次", "订单", "单号", "发货单", "code", "ref", "id",
