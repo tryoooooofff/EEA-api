@@ -1,0 +1,335 @@
+name: pro-s10-structure
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: Init checkpoint release tag on private EEA (S9)
+        default: "posttrain-95m-s9-formula"
+      out_tag:
+        description: PRIVATE EEA release tag for S9 weights/metrics/evals (never uploaded to EEA-api)
+        default: "posttrain-95m-s10-structure"
+      train_seconds:
+        description: Training seconds budget (2h = 7200)
+        default: "7200"
+      lr:
+        description: Peak learning rate (cosine decay after warmup)
+        default: "8e-7"
+      batch:
+        description: Batch size
+        default: "8"
+      max_len:
+        description: Max sequence length (tokens)
+        default: "640"
+      formula_scale:
+        description: Formula synthetic pool scale multiplier
+        default: "1.0"
+      n_formula_eval:
+        description: Held-out formula_dev questions to evaluate (max 80)
+        default: "80"
+      skip_train:
+        description: Reuse existing out_tag/model.pt and only run evaluation
+        default: "false"
+      skip_baseline_eval:
+        description: Skip S9 baseline formula/dev evaluation
+        default: "false"
+
+permissions:
+  contents: write
+
+jobs:
+  train-s10:
+    name: train-s10-structure-from-s9
+    if: ${{ inputs.skip_train != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 220
+    steps:
+      - name: Sparse checkout from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/scripts/nla_foundation_model.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install sentencepiece
+
+      - name: Download S9 init checkpoint and replay source
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          mkdir -p /tmp/init /tmp/replay /tmp/ref
+          gh release download "${{ inputs.source_tag }}" -R tryoooooofff/EEA -p model.pt -D /tmp/init --clobber
+          gh release download pro-s7-r2-data -R tryoooooofff/EEA -p train.jsonl -p dev.jsonl -p keyword_dev.jsonl -D /tmp/replay --clobber
+          gh release download posttrain-95m-s9-formula -R tryoooooofff/EEA -p formula_dev.jsonl -D /tmp/ref --clobber
+          cp /tmp/replay/dev.jsonl /tmp/replay/keyword_dev.jsonl /tmp/ref/
+          ls -lh /tmp/init /tmp/replay && nproc && free -h
+
+      - name: Generate S10 structure-first + targeted-repair dataset (100% verify PASS, zero dev leak)
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44"
+          PYTHONPATH="$D" python -u "$D/gen_s10_structure_data.py" \
+            --replay_train /tmp/replay/train.jsonl \
+            --dev_jsonl /tmp/ref/dev.jsonl --kw_dev_jsonl /tmp/ref/keyword_dev.jsonl \
+            --formula_dev_jsonl /tmp/ref/formula_dev.jsonl \
+            --structure_scale "${{ inputs.formula_scale }}" --out_dir /tmp/s10data
+
+      - name: "Train S10 (Stage SOLVE / Stage REPAIR, structure + targeted repair, cosine+SWA)"
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+          TORCH_THREADS: "4"
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.out_tag }}"
+          mkdir -p /tmp/s10out
+          gh release create "$TAG" -R tryoooooofff/EEA --title "Pro S10 structure-first + targeted repair (from S9)" \
+            --notes "Private research checkpoint. Init S9, explicit stage switch + corrupted-first-attempt targeted repair + 2 verifier hard rules. NOT published to catalog." || true
+          gh release upload "$TAG" -R tryoooooofff/EEA /tmp/s10data/manifest.json /tmp/s10data/formula_dev.jsonl --clobber
+          (
+            LAST_MTIME=0
+            while true; do
+              sleep 90
+              if [ -f /tmp/s10out/latest/model.pt ]; then
+                MT=$(stat -c %Y /tmp/s10out/latest/model.pt)
+                if [ "$MT" != "$LAST_MTIME" ]; then
+                  (cd /tmp/s10out/latest && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber) >/dev/null 2>&1 \
+                    && LAST_MTIME="$MT" && echo "[ckpt-sync $(date -u +%H:%M:%S)] latest model.pt synced" || true
+                fi
+              fi
+              for f in live_metrics.json events.jsonl; do
+                if [ -f /tmp/s10out/$f ]; then
+                  gh release upload "$TAG" -R tryoooooofff/EEA /tmp/s10out/$f --clobber >/dev/null 2>&1 || true
+                fi
+              done
+            done
+          ) &
+          SYNC_PID=$!
+          trap 'kill $SYNC_PID 2>/dev/null || true' EXIT
+
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          echo "[train-s10 $(date -u +%H:%M:%S)] start seconds=${{ inputs.train_seconds }} lr=${{ inputs.lr }}"
+          python -u "$D/m15_16_2_44/train_s10_structure.py" \
+            --model /tmp/init/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --data_dir /tmp/s10data --out_dir /tmp/s10out \
+            --seconds "${{ inputs.train_seconds }}" --batch "${{ inputs.batch }}" \
+            --lr "${{ inputs.lr }}" --max_len "${{ inputs.max_len }}" --save_every 40
+          kill $SYNC_PID 2>/dev/null || true
+          (cd /tmp/s10out/final && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber)
+          gh release upload "$TAG" -R tryoooooofff/EEA \
+            /tmp/s10out/metrics.json /tmp/s10out/events.jsonl /tmp/s10out/live_metrics.json \
+            /tmp/s10data/manifest.json /tmp/s10data/dev.jsonl /tmp/s10data/keyword_dev.jsonl \
+            /tmp/s10data/formula_dev.jsonl --clobber
+          echo "[train-s10 $(date -u +%H:%M:%S)] done; weights uploaded to private $TAG"
+
+      - name: Best-effort save if interrupted
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          TAG="${{ inputs.out_tag }}"
+          if [ -f /tmp/s10out/final/model.pt ]; then
+            (cd /tmp/s10out/final && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber) || true
+          elif [ -f /tmp/s10out/latest/model.pt ]; then
+            (cd /tmp/s10out/latest && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber) || true
+          fi
+          for f in metrics.json events.jsonl live_metrics.json; do
+            [ -f "/tmp/s10out/$f" ] && gh release upload "$TAG" -R tryoooooofff/EEA "/tmp/s10out/$f" --clobber || true
+          done
+
+  eval-baseline-s9:
+    name: eval-s9-baseline-structure-dev
+    if: ${{ inputs.skip_baseline_eval != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - name: Sparse checkout from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/scripts/nla_foundation_model.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install sentencepiece onnxruntime numpy
+
+      - name: Download S9 ONNX, config checkpoint and frozen formula_dev
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          mkdir -p /tmp/s9base /tmp/ref
+          gh release download v95m-s9 -R tryoooooofff/EEA -p model95m.onnx -D /tmp/s9base --clobber
+          gh release download posttrain-95m-s9-formula -R tryoooooofff/EEA -p model.pt -D /tmp/s9base --clobber
+          gh release download pro-s7-r2-data -R tryoooooofff/EEA -p dev.jsonl -p keyword_dev.jsonl -D /tmp/ref --clobber
+          gh release download posttrain-95m-s9-formula -R tryoooooofff/EEA -p formula_dev.jsonl -D /tmp/ref --clobber
+
+      - name: Run S9 baseline pipeline + formula_dev suite (same S10 verify.py)
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44
+          OMP_NUM_THREADS: "4"
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          cd /tmp
+          python -u "$D/m15_16_2_44/eval_pipeline_suite.py" \
+            --onnx /tmp/s9base/model95m.onnx --model_ckpt /tmp/s9base/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --dev /tmp/ref/dev.jsonl --formula_dev /tmp/ref/formula_dev.jsonl \
+            --tag S9 --out /tmp/s9_baseline_suite.json \
+            --n_dev 60 --n_retry 24 --n_formula "${{ inputs.n_formula_eval }}"
+
+      - name: Upload baseline suite JSON to private release
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          TAG="${{ inputs.out_tag }}"
+          gh release create "$TAG" -R tryoooooofff/EEA --title "Pro S10 structure research (private)" --notes "Private research release, not published." || true
+          [ -f /tmp/s9_baseline_suite.json ] && gh release upload "$TAG" -R tryoooooofff/EEA /tmp/s9_baseline_suite.json --clobber || true
+
+  eval-s10:
+    name: eval-s10-onnx-pipeline-formula-kw-confirm
+    needs: [train-s10, eval-baseline-s9]
+    if: ${{ !cancelled() && (needs.train-s10.result == 'success' || inputs.skip_train == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Sparse checkout from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/scripts/nla_foundation_model.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install sentencepiece onnx onnxscript onnxruntime numpy
+
+      - name: Download S10 candidate, reference dev sets and S5 baseline ONNX
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          TAG="${{ inputs.out_tag }}"
+          mkdir -p /tmp/s10rel /tmp/ref /tmp/base
+          gh release download "$TAG" -R tryoooooofff/EEA -p model.pt -D /tmp/s10rel --clobber
+          gh release download pro-s7-r2-data -R tryoooooofff/EEA -p dev.jsonl -p keyword_dev.jsonl -p confirm_check.jsonl -D /tmp/ref --clobber
+          gh release download posttrain-95m-s9-formula -R tryoooooofff/EEA -p formula_dev.jsonl -D /tmp/ref --clobber
+          gh release download v95m-s5 -R tryoooooofff/EEA-api -p model95m.onnx -D /tmp/base --clobber
+
+      - name: Official ONNX export + parity + 60 dev pipeline / 24 retry eval
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          PYTHONPATH="$D/m15_16_2_44" python -u "$D/m15_16_2_44/export_pro_s5_onnx.py" \
+            --model /tmp/s10rel/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --dev /tmp/ref/dev.jsonl --out model95m.onnx --summary s10_onnx_eval.json \
+            --n_eval 60 --n_retry 24 --baseline_onnx /tmp/base/model95m.onnx
+
+      - name: Formula held-out suite (80 questions, max_new 224)
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44
+          OMP_NUM_THREADS: "4"
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          python -u "$D/m15_16_2_44/eval_pipeline_suite.py" \
+            --onnx model95m.onnx --model_ckpt /tmp/s10rel/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --dev /tmp/ref/dev.jsonl --formula_dev /tmp/ref/formula_dev.jsonl \
+            --tag S10 --out s10_formula_suite.json \
+            --n_formula "${{ inputs.n_formula_eval }}" --skip_dev
+
+      - name: Keyword (raw + det_expr) and confirm retention evals
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44"
+          PYTHONPATH="$D" python -u "$D/eval_keyword_s7.py" \
+            --onnx model95m.onnx --spm "$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --kw_dev /tmp/ref/keyword_dev.jsonl --out s10_keyword_eval.json --limit 165 --threads 4
+          PYTHONPATH="$D" python -u "$D/eval_keyword_det_s8.py" \
+            --onnx model95m.onnx --spm "$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --kw_dev /tmp/ref/keyword_dev.jsonl --out s10_keyword_det_eval.json --limit 165 --threads 4
+          PYTHONPATH="$D" python -u "$D/eval_confirm_s7r2.py" \
+            --onnx model95m.onnx --spm "$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --confirm_dev /tmp/ref/confirm_check.jsonl --out s10_confirm_eval.json --ctx_len 640 --max_new 32 --threads 4
+
+      - name: Upload private artifacts and print comparison summary (NO public publish)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          TAG="${{ inputs.out_tag }}"
+          for f in model95m.onnx s10_onnx_eval.json s10_formula_suite.json s10_keyword_eval.json s10_keyword_det_eval.json s10_confirm_eval.json; do
+            [ -f "$f" ] && gh release upload "$TAG" -R tryoooooofff/EEA "$f" --clobber || true
+          done
+          gh release download "$TAG" -R tryoooooofff/EEA -p s9_baseline_suite.json -D /tmp --clobber || true
+          python - <<'EOF'
+          import json, os
+          def load(p):
+              return json.load(open(p)) if os.path.exists(p) else {}
+          cand_onnx = load("s10_onnx_eval.json")
+          cand_f = load("s10_formula_suite.json").get("formula_dev", {})
+          base_suite = load("/tmp/s9_baseline_suite.json")
+          base_d = base_suite.get("dev_official", {})
+          base_f = base_suite.get("formula_dev", {})
+          kw = load("s10_keyword_eval.json")
+          kwd = load("s10_keyword_det_eval.json")
+          conf = load("s10_confirm_eval.json")
+          print("=== S10 vs S9 (same S10 verify.py, NO PUBLISH) ===")
+          print("60-dev pipeline_trusted_acc: S9=", base_d.get("pipeline_trusted_acc"), "-> S10=", cand_onnx.get("pipeline_trusted_acc"))
+          print("60-dev round1_trusted_acc:   S9=", base_d.get("round1_trusted_acc"), "-> S10=", cand_onnx.get("round1_trusted_acc"))
+          print("24-retry expr / fix_tag:     S9=", (base_d.get("retry_expr_acc"), base_d.get("retry_fix_tag_acc")), "-> S10=", (cand_onnx.get("retry_expr_acc"), cand_onnx.get("retry_fix_tag_acc")))
+          print("80-formula pipeline/r1:      S9=", (base_f.get("pipeline_trusted_acc"), base_f.get("round1_trusted_acc")), "-> S10=", (cand_f.get("pipeline_trusted_acc"), cand_f.get("round1_trusted_acc")))
+          print("formula by_cat S9:  ", {k: v["final_acc"] for k, v in (base_f.get("by_cat") or {}).items()})
+          print("formula by_cat S10: ", {k: v["final_acc"] for k, v in (cand_f.get("by_cat") or {}).items()})
+          print("KW raw (unground/recall/exact):", (kw.get("ungrounded_rate"), kw.get("expected_kw_recall"), kw.get("exact_match_rate")))
+          print("KW det_expr:", {k: (kwd.get("modes") or {}).get("det_expr", {}).get(k) for k in ("ungrounded_rate", "expected_kw_recall", "exact_match_rate")} if kwd else None)
+          print("confirm_rate:", conf.get("confirm_rate"))
+          EOF
+          echo "NOT PUBLISHED: online NLA-v2.4-Pro still points to v95m-s9; no EEA-api assets or app.py catalog were modified by this workflow."
