@@ -1,0 +1,203 @@
+name: NLA-M0.1-flash-preview pilot (20M CPU)
+
+on:
+  workflow_dispatch:
+    inputs:
+      preset:
+        description: "运行档位：smoke=单段 5.5h 冒烟；night4=4 段接力（跨夜）；night8=8 段接力"
+        type: choice
+        options:
+          - smoke
+          - night4
+          - night8
+        default: smoke
+      fresh_start:
+        description: "第 1 段是否从第 0 步重新训练（true=全新训练；false=续接 Release 上的断点）"
+        type: boolean
+        default: true
+      fresh_data:
+        description: "第 1 段是否重新生成题库和 tokenizer（false=复用 Release 上已有数据）"
+        type: boolean
+        default: true
+      train_minutes:
+        description: "每一段训练多少分钟（默认 270=4.5h，给数据生成/保存/收尾留足余量）"
+        type: string
+        default: "270"
+      save_every_min:
+        description: "定时保存并上传 checkpoint 的间隔分钟数（默认 10 分钟）"
+        type: string
+        default: "10"
+      data_tokens:
+        description: "题库生成目标 token 数（默认 4000 万，训练会打乱重复抽样）"
+        type: string
+        default: "40000000"
+      eval_per_cell:
+        description: "评测时每个 (领域 x 数据切分) 单元取多少题（4 个单元共享同一批题）"
+        type: string
+        default: "25"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nla-m01-pilot-cpu
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: nla-m01-pilot
+  TOKENIZERS_PARALLELISM: "false"
+
+jobs:
+  train:
+    name: train-leg-${{ matrix.leg }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        leg: ${{ fromJSON(inputs.preset == 'smoke' && '[1]' || inputs.preset == 'night4' && '[1,2,3,4]' || '[1,2,3,4,5,6,7,8]') }}
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+      PYTHONUNBUFFERED: "1"
+      LEGS_COUNT: ${{ inputs.preset == 'smoke' && 1 || inputs.preset == 'night4' && 4 || 8 }}
+      TRAIN_MIN: ${{ inputs.train_minutes }}
+      SAVE_MIN: ${{ inputs.save_every_min }}
+      DATA_TOKENS: ${{ inputs.data_tokens }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CPU training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "tokenizers==0.21.4" "sympy==1.13.1" numpy
+
+      - name: Check runner & ensure Release exists
+        run: |
+          nproc && free -h && lscpu | grep -E "Model name|CPU\(s\):|Flags" | head -n 3 || true
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" >/dev/null 2>&1 || \
+            gh release create "$RELEASE_TAG" -R "${{ github.repository }}" \
+              --title "NLA-M0.1-flash-preview (20M CPU pilot)" \
+              --notes "Auto-managed checkpoints and eval for NLA-M0.1-flash-preview. Research pilot only, NOT production."
+
+      - name: Prepare tokenizer and packed training shards
+        run: |
+          mkdir -p /tmp/m01data
+          LEG="${{ matrix.leg }}"
+          FRESH_DATA="${{ inputs.fresh_data }}"
+          if [ "$LEG" = "1" ] && [ "$FRESH_DATA" = "true" ]; then
+            echo "Generating fresh SymPy-verified dataset ($DATA_TOKENS target tokens)..."
+            python -u -m m01_pilot.gen_data --out_dir /tmp/m01data --target_tokens "$DATA_TOKENS" --workers 4
+            # Upload manifest LAST so its presence implies the shard files are already uploaded
+            gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+              /tmp/m01data/train_ids.bin /tmp/m01data/train_mask.bin \
+              /tmp/m01data/tokenizer.json /tmp/m01data/test_prompts.json --clobber
+            gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+              /tmp/m01data/data_manifest.json --clobber
+          else
+            echo "Downloading existing dataset from Release $RELEASE_TAG..."
+            if gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
+                -p train_ids.bin -p train_mask.bin -p tokenizer.json -p test_prompts.json -p data_manifest.json \
+                -D /tmp/m01data --clobber; then
+              ls -lh /tmp/m01data
+            else
+              echo "Release dataset missing; generating fresh dataset as fallback..."
+              python -u -m m01_pilot.gen_data --out_dir /tmp/m01data --target_tokens "$DATA_TOKENS" --workers 4
+            fi
+          fi
+
+      - name: Train leg (10-minute checkpoint sync)
+        run: |
+          RESUME="auto"
+          if [ "${{ matrix.leg }}" = "1" ] && [ "${{ inputs.fresh_start }}" = "true" ]; then
+            RESUME="never"
+          fi
+          SCHED_MIN=$(python3 -c "print(float('$TRAIN_MIN') * float('$LEGS_COUNT'))")
+          echo "Resume mode: $RESUME, LR schedule horizon: $SCHED_MIN min"
+          python -u -m m01_pilot.train \
+            --data_dir /tmp/m01data --out_dir /tmp/m01out \
+            --train_minutes "$TRAIN_MIN" --schedule_total_min "$SCHED_MIN" \
+            --save_every_min "$SAVE_MIN" --micro_batch 8 --lr 1.5e-3 --threads 4 \
+            --resume "$RESUME" --repo "${{ github.repository }}" --release_tag "$RELEASE_TAG" --upload 1
+
+      - name: Ensure final leg checkpoint is synced to Release
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for f in m01_ckpt_latest.pt m01_model_latest.pt live_metrics.json train_history.jsonl; do
+            if [ -f "/tmp/m01out/stage/$f" ]; then
+              gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" "/tmp/m01out/stage/$f" --clobber || true
+            fi
+          done
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" --json assets --jq '.assets[] | [.name, .size] | @tsv' || true
+
+  publish:
+    name: eval-and-export-preview
+    needs: [train]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      OMP_NUM_THREADS: "4"
+      PYTHONUNBUFFERED: "1"
+      EVAL_PER_CELL: ${{ inputs.eval_per_cell }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CPU eval/export dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "tokenizers==0.21.4" "sympy==1.13.1" numpy onnx onnxruntime
+
+      - name: Download latest checkpoint and test set
+        run: |
+          mkdir -p /tmp/m01dl /tmp/m01final
+          gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
+            -p m01_model_latest.pt -p tokenizer.json -p test_prompts.json -p live_metrics.json \
+            -D /tmp/m01dl --clobber
+          cp /tmp/m01dl/live_metrics.json /tmp/m01final/ || true
+
+      - name: Evaluate (paired direct vs Python+SymPy tool)
+        run: |
+          python -u -m m01_pilot.eval_math \
+            --ckpt /tmp/m01dl/m01_model_latest.pt --tokenizer /tmp/m01dl/tokenizer.json \
+            --test_json /tmp/m01dl/test_prompts.json --out /tmp/m01final/m01_eval.json \
+            --per_cell "$EVAL_PER_CELL" --threads 4
+
+      - name: Export ONNX (fp32 + int8)
+        run: |
+          python -u -m m01_pilot.export_onnx \
+            --ckpt /tmp/m01dl/m01_model_latest.pt --tokenizer /tmp/m01dl/tokenizer.json \
+            --out_dir /tmp/m01final
+
+      - name: Upload preview deliverables to Release
+        run: |
+          cp /tmp/m01dl/m01_model_latest.pt /tmp/m01final/NLA-M0.1-flash-preview.pt
+          gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+            /tmp/m01final/NLA-M0.1-flash-preview.pt \
+            /tmp/m01final/m01_model_fp32.onnx /tmp/m01final/m01_model_int8.onnx \
+            /tmp/m01final/m01_export_summary.json /tmp/m01final/m01_eval.json \
+            /tmp/m01final/tokenizer.json /tmp/m01final/live_metrics.json --clobber
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" --json assets --jq '.assets[] | [.name, .size] | @tsv'
+
+      - name: Upload GitHub Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NLA-M0.1-flash-preview-results
+          path: /tmp/m01final/
+          retention-days: 30
