@@ -128,14 +128,14 @@ jobs:
             --save_every_min "$SAVE_MIN" --micro_batch 8 --lr 1.5e-3 --threads 4 \
             --resume "$RESUME" --repo "${{ github.repository }}" --release_tag "$RELEASE_TAG" --upload 1
 
-      - name: Ensure final leg checkpoint is synced to Release
+      - name: Sync final live metrics summary to Release
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for f in m01_ckpt_latest.pt m01_model_latest.pt live_metrics.json train_history.jsonl; do
-            if [ -f "/tmp/m01out/stage/$f" ]; then
-              gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" "/tmp/m01out/stage/$f" --clobber || true
+          for f in live_metrics.json train_history.jsonl; do
+            if [ -f "/tmp/m01out/$f" ]; then
+              gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" "/tmp/m01out/$f" --clobber || true
             fi
           done
           gh release view "$RELEASE_TAG" -R "${{ github.repository }}" --json assets --jq '.assets[] | [.name, .size] | @tsv' || true
@@ -168,8 +168,15 @@ jobs:
         run: |
           mkdir -p /tmp/m01dl /tmp/m01final
           gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
-            -p m01_model_latest.pt -p tokenizer.json -p test_prompts.json -p live_metrics.json \
-            -D /tmp/m01dl --clobber
+            -p m01_latest_pointer.json -p tokenizer.json -p test_prompts.json -p live_metrics.json \
+            -D /tmp/m01dl --clobber || \
+            gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
+              -p tokenizer.json -p test_prompts.json -D /tmp/m01dl --clobber
+          MODEL_ASSET=$(python3 -c 'import json, os; p="/tmp/m01dl/m01_latest_pointer.json"; print(json.load(open(p))["model_asset"] if os.path.exists(p) else "m01_model_latest.pt")')
+          echo "Downloading model weights asset: $MODEL_ASSET"
+          gh release download "$RELEASE_TAG" -R "${{ github.repository }}" -p "$MODEL_ASSET" -D /tmp/m01dl/model_w --clobber
+          cp "/tmp/m01dl/model_w/$MODEL_ASSET" /tmp/m01dl/m01_model_latest.pt
+          ls -lh /tmp/m01dl/m01_model_latest.pt
           cp /tmp/m01dl/live_metrics.json /tmp/m01final/ || true
 
       - name: Evaluate (paired direct vs Python+SymPy tool)

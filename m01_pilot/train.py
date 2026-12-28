@@ -53,72 +53,153 @@ def ensure_release(repo: str, tag: str):
 
 
 class BackgroundUploader:
-    """Single background thread uploading the newest staged snapshot; skips stale intermediate uploads."""
+    """Queue-based background uploader using IMMUTABLE versioned asset names.
+
+    Why versioned names: `gh release upload --clobber` deletes the old asset BEFORE uploading the new
+    one (a multi-minute gap for 245MB ckpts). Versioned assets are brand-new names, so old good checkpoints
+    remain downloadable during upload. We only overwrite tiny JSON pointer/status files AFTER the
+    new checkpoint finishes uploading, and prune old checkpoints keeping the newest 2.
+    """
 
     def __init__(self, out_dir: str, repo: str, tag: str, enabled: bool):
-        self.stage_dir = Path(out_dir) / "stage"
+        import queue
+        self.out_dir = Path(out_dir)
+        self.stage_dir = self.out_dir / "stage"
         self.stage_dir.mkdir(parents=True, exist_ok=True)
         self.repo = repo
         self.tag = tag
         self.enabled = enabled and bool(repo and tag)
-        self.cv = threading.Condition()
-        self.dirty = False
-        self.closed = False
+        self.q = queue.Queue()
         self.last_upload_ok = None
         self.last_upload_ts = 0.0
         self.last_error = ""
+        self._uploaded_local = set()
         if self.enabled:
             ensure_release(repo, tag)
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
-    def submit(self):
-        with self.cv:
-            self.dirty = True
-            self.cv.notify()
+    def submit(self, bundle: dict):
+        self.q.put(bundle)
 
-    def _do_upload(self):
-        files = [
-            self.stage_dir / "m01_ckpt_latest.pt",
-            self.stage_dir / "m01_model_latest.pt",
-            self.stage_dir / "live_metrics.json",
-            self.stage_dir / "train_history.jsonl",
-        ]
-        existing = [str(f) for f in files if f.exists()]
-        if not existing or not self.enabled:
+    def _upload_big_files(self, bundle: dict) -> bool:
+        for attempt in range(1, 4):
+            try:
+                cmd = [
+                    "gh", "release", "upload", self.tag, "-R", self.repo,
+                    bundle["ckpt_path"], bundle["model_path"], "--clobber",
+                ]
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+                if p.returncode == 0:
+                    return True
+                msg = (p.stderr or p.stdout)[-300:]
+            except Exception as e:
+                msg = str(e)
+            print(f"[sync] Big-file upload attempt {attempt}/3 failed: {msg}", flush=True)
+            time.sleep(20)
+        self.last_error = f"big-file upload failed after 3 attempts"
+        return False
+
+    def _process(self, bundle: dict):
+        if not self.enabled:
             self.last_upload_ok = True
             self.last_upload_ts = time.time()
             return
-        cmd = ["gh", "release", "upload", self.tag, "-R", self.repo, "--clobber"] + existing
+        ok = self._upload_big_files(bundle)
+        if not ok:
+            self.last_upload_ok = False
+            return
+        self._uploaded_local.add(Path(bundle["ckpt_path"]).name)
+        self._uploaded_local.add(Path(bundle["model_path"]).name)
+
+        # Big checkpoint is now 100% on Release; atomically point followers to it
+        upl_dir = self.out_dir / f"upl_{bundle['ts']}"
+        upl_dir.mkdir(parents=True, exist_ok=True)
+        pointer = {
+            "model_name": MODEL_DISPLAY_NAME,
+            "step": bundle["step"],
+            "tokens_seen": bundle["tokens_seen"],
+            "ckpt_asset": bundle["ckpt_asset"],
+            "model_asset": bundle["model_asset"],
+            "saved_at_epoch": time.time(),
+        }
+        with open(upl_dir / "m01_latest_pointer.json", "w", encoding="utf-8") as f:
+            json.dump(pointer, f, ensure_ascii=False, indent=2)
+        live = dict(bundle["live_metrics"])
+        live.update({"last_upload_ok": True, "ckpt_asset": bundle["ckpt_asset"]})
+        with open(upl_dir / "live_metrics.json", "w", encoding="utf-8") as f:
+            json.dump(live, f, ensure_ascii=False, indent=2)
+
+        small_files = [str(upl_dir / "m01_latest_pointer.json"), str(upl_dir / "live_metrics.json")]
+        hist_src = self.out_dir / "train_history.jsonl"
+        if hist_src.exists():
+            shutil.copyfile(str(hist_src), str(upl_dir / "train_history.jsonl"))
+            small_files.append(str(upl_dir / "train_history.jsonl"))
+
         try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
-            if p.returncode == 0:
-                self.last_upload_ok = True
-                self.last_upload_ts = time.time()
-                self.last_error = ""
-                print(f"[sync] Uploaded checkpoint to release {self.tag} at {time.strftime('%H:%M:%S')}", flush=True)
-            else:
-                self.last_error = (p.stderr or p.stdout)[-300:]
-                print(f"[sync] Upload warning: {self.last_error}", flush=True)
+            p = subprocess.run(
+                ["gh", "release", "upload", self.tag, "-R", self.repo, "--clobber"] + small_files,
+                capture_output=True, text=True, timeout=120,
+            )
+            if p.returncode != 0:
+                print(f"[sync] Pointer upload warning: {(p.stderr or p.stdout)[-200:]}", flush=True)
         except Exception as e:
-            self.last_error = str(e)
-            print(f"[sync] Upload exception: {e}", flush=True)
+            print(f"[sync] Pointer upload exception: {e}", flush=True)
+
+        self.last_upload_ok = True
+        self.last_upload_ts = time.time()
+        self.last_error = ""
+        self._prune_old_assets()
+        print(f"[sync] Uploaded versioned checkpoint {bundle['ckpt_asset']} + pointer at {time.strftime('%H:%M:%S')}", flush=True)
+
+    def _prune_old_assets(self, keep: int = 2):
+        try:
+            p = subprocess.run(
+                ["gh", "api", f"repos/{self.repo}/releases/tags/{self.tag}"],
+                capture_output=True, text=True, timeout=60,
+            )
+            if p.returncode != 0:
+                return
+            assets = json.loads(p.stdout).get("assets", [])
+            for prefix in ("m01_ckpt_step", "m01_model_step"):
+                group = sorted(
+                    [a for a in assets if a["name"].startswith(prefix) and a["name"].endswith(".pt")],
+                    key=lambda a: a["id"],
+                )
+                for a in group[:-keep]:
+                    subprocess.run(
+                        ["gh", "api", "-X", "DELETE", f"repos/{self.repo}/releases/assets/{a['id']}"],
+                        capture_output=True, text=True, timeout=30,
+                    )
+            # Clean local stage files ONLY if their upload already succeeded and they are not among newest `keep`
+            for pattern in ("m01_ckpt_step*.pt", "m01_model_step*.pt"):
+                local_all = sorted(self.stage_dir.glob(pattern), key=lambda f: f.stat().st_mtime)
+                protected = {f.name for f in local_all[-keep:]}
+                for f in local_all:
+                    if f.name not in protected and f.name in self._uploaded_local:
+                        try:
+                            f.unlink()
+                        except Exception:
+                            pass
+        except Exception as e:
+            print(f"[sync] Prune warning (non-fatal): {e}", flush=True)
 
     def _run(self):
         while True:
-            with self.cv:
-                self.cv.wait_for(lambda: self.dirty or self.closed, timeout=60)
-                should_close = self.closed
-                self.dirty = False
-            self._do_upload()
-            if should_close:
+            bundle = self.q.get()
+            if bundle is None:
+                self.q.task_done()
                 break
+            try:
+                self._process(bundle)
+            except Exception as e:
+                self.last_error = str(e)
+                print(f"[sync] Process error: {e}", flush=True)
+            finally:
+                self.q.task_done()
 
-    def close_and_flush(self, timeout: float = 240.0):
-        with self.cv:
-            self.closed = True
-            self.dirty = True
-            self.cv.notify()
+    def close_and_flush(self, timeout: float = 1200.0):
+        self.q.put(None)
         self.thread.join(timeout=timeout)
 
 
@@ -170,19 +251,37 @@ class BlockLoader:
 
 
 def download_ckpt_from_release(repo: str, tag: str, dest_path: str, retries: int = 6) -> bool:
+    work_dir = os.path.dirname(dest_path) or "."
+    os.makedirs(work_dir, exist_ok=True)
     for attempt in range(1, retries + 1):
-        cmd = [
-            "gh", "release", "download", tag, "-R", repo,
-            "-p", "m01_ckpt_latest.pt", "-D", os.path.dirname(dest_path) or ".", "--clobber",
-        ]
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-        if p.returncode == 0 and os.path.exists(dest_path) and os.path.getsize(dest_path) > 1000:
-            # Rename to avoid clobbering local final path mid-save; move atomically
-            target_dl = Path(os.path.dirname(dest_path) or ".") / "m01_ckpt_latest.pt"
-            if str(target_dl.resolve()) != str(Path(dest_path).resolve()):
-                os.replace(str(target_dl), dest_path)
+        asset_name = None
+        # Preferred: atomic pointer to an immutable, fully uploaded versioned checkpoint
+        pp = subprocess.run(
+            ["gh", "release", "download", tag, "-R", repo, "-p", "m01_latest_pointer.json", "-D", work_dir, "--clobber"],
+            capture_output=True, text=True, timeout=60,
+        )
+        ptr_path = Path(work_dir) / "m01_latest_pointer.json"
+        if pp.returncode == 0 and ptr_path.exists():
+            try:
+                ptr = json.load(open(ptr_path, "r", encoding="utf-8"))
+                asset_name = ptr.get("ckpt_asset")
+            except Exception:
+                asset_name = None
+        if not asset_name:
+            asset_name = "m01_ckpt_latest.pt"
+
+        dl_dir = os.path.join(work_dir, f"dl_ckpt_{attempt}")
+        os.makedirs(dl_dir, exist_ok=True)
+        p = subprocess.run(
+            ["gh", "release", "download", tag, "-R", repo, "-p", asset_name, "-D", dl_dir, "--clobber"],
+            capture_output=True, text=True, timeout=600,
+        )
+        dl_file = Path(dl_dir) / asset_name
+        if p.returncode == 0 and dl_file.exists() and dl_file.stat().st_size > 1_000_000:
+            os.replace(str(dl_file), dest_path)
+            print(f"[resume] Downloaded checkpoint asset {asset_name} -> {dest_path}", flush=True)
             return True
-        print(f"[resume] Attempt {attempt}/{retries} downloading checkpoint failed: {p.stderr[-200:]}", flush=True)
+        print(f"[resume] Attempt {attempt}/{retries} downloading {asset_name} failed: {p.stderr[-200:]}", flush=True)
         time.sleep(10)
     return False
 
@@ -245,7 +344,9 @@ def main():
         else:
             raise FileNotFoundError(f"--resume checkpoint not found: {args.resume}")
     elif args.resume == "auto":
-        for cand in (ckpt_path, os.path.join(args.out_dir, "stage", "m01_ckpt_latest.pt")):
+        local_stage_ckpts = sorted(Path(args.out_dir, "stage").glob("m01_ckpt_step*.pt"), key=lambda f: f.stat().st_mtime)
+        local_cands = [ckpt_path] + ([str(local_stage_ckpts[-1])] if local_stage_ckpts else [])
+        for cand in local_cands:
             if os.path.exists(cand):
                 resume_source = cand
                 break
@@ -309,12 +410,15 @@ def main():
             tmp = Path(args.out_dir) / "live_metrics.json.tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False, indent=2)
-            os.replace(str(tmp), str(stage_dir / "live_metrics.json"))
+            os.replace(str(tmp), str(Path(args.out_dir) / "live_metrics.json"))
+            return payload
 
     def save_all(reason: str):
         nonlocal last_save_wall
         t0 = time.time()
-        # Move optimizer/model state to CPU already (CPU training). Save atomically.
+        ts = int(time.time() * 1000)
+        ckpt_name = f"m01_ckpt_step{step:07d}_{ts}.pt"
+        model_name = f"m01_model_step{step:07d}_{ts}.pt"
         ckpt = {
             "model_config": cfg.to_dict(),
             "model_state_dict": model.state_dict(),
@@ -333,17 +437,26 @@ def main():
             "reason": reason,
             "saved_at_epoch": time.time(),
         }
-        tmp_ck = Path(args.out_dir) / "ckpt_latest.pt.tmp"
+        tmp_ck = Path(args.out_dir) / f"ckpt_{ts}.pt.tmp"
         torch.save(ckpt, str(tmp_ck))
-        os.replace(str(tmp_ck), str(stage_dir / "m01_ckpt_latest.pt"))
+        os.replace(str(tmp_ck), str(stage_dir / ckpt_name))
 
-        tmp_m = Path(args.out_dir) / "model_weights.pt.tmp"
+        tmp_m = Path(args.out_dir) / f"model_{ts}.pt.tmp"
         torch.save({"model_config": cfg.to_dict(), "model_state_dict": model.state_dict()}, str(tmp_m))
-        os.replace(str(tmp_m), str(stage_dir / "m01_model_latest.pt"))
+        os.replace(str(tmp_m), str(stage_dir / model_name))
 
-        write_live_metrics({"save_reason": reason})
+        live_payload = write_live_metrics({"save_reason": reason})
         last_save_wall = time.time()
-        uploader.submit()
+        uploader.submit({
+            "ckpt_path": str(stage_dir / ckpt_name),
+            "model_path": str(stage_dir / model_name),
+            "ckpt_asset": ckpt_name,
+            "model_asset": model_name,
+            "step": step,
+            "tokens_seen": tokens_seen,
+            "live_metrics": live_payload,
+            "ts": ts,
+        })
         print(
             f"[save] ({reason}) step={step} tokens={tokens_seen:,} train_min={elapsed_train_sec/60:.1f} "
             f"saved in {time.time()-t0:.1f}s",
@@ -432,7 +545,7 @@ def main():
         print(f"[train] Training exception: {e}\n{traceback.format_exc()}", flush=True)
         try:
             save_all("exception_emergency")
-            uploader.close_and_flush(timeout=180)
+            uploader.close_and_flush(timeout=900)
         finally:
             hist_file.close()
         raise
@@ -440,13 +553,13 @@ def main():
     # Normal / signal completion: quick val and final synchronous flush
     quick_val()
     save_all("leg_end_final")
-    uploader.close_and_flush(timeout=240)
+    uploader.close_and_flush(timeout=1200)
     write_live_metrics({"save_reason": "leg_end_uploaded"})
     # Upload once more synchronously to ensure final status JSON on release reflects final save
     if uploader.enabled:
         subprocess.run(
             ["gh", "release", "upload", args.release_tag, "-R", args.repo,
-             str(stage_dir / "live_metrics.json"), str(stage_dir / "train_history.jsonl"), "--clobber"],
+             str(Path(args.out_dir) / "live_metrics.json"), str(history_path), "--clobber"],
             capture_output=True, text=True, timeout=120,
         )
     hist_file.close()
