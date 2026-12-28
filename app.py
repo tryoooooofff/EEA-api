@@ -701,6 +701,10 @@ Bin = {
 # 0.5/2: halving (triangle/series area-sum), 1: unit index offset (n-1), 3/4/6: geometric face/side multiplicities.
 EXPR_CONSTANTS = {0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 10.0, 60.0, 100.0, 1000.0}
 
+# Explicit stage switch in the training / eval / deploy protocol.
+STAGE_SOLVE = "SOLVE"
+STAGE_REPAIR = "REPAIR"
+
 IDENT_MARKERS = (
     "编号", "号", "批次", "订单", "单号", "发货单", "code", "ref", "id",
     "order", "batch", "lot", "invoice", "log",
@@ -831,7 +835,7 @@ def parse_attempt(text):
         if ":" in line:
             k, v = line.split(":", 1)
             k = k.strip()
-            if k in ("Fix", "Count", "Goal", "Plan", "Expression", "Verify", "Type", "Answer"):
+            if k in ("Stage", "Fix", "Patch", "Count", "Goal", "Plan", "Expression", "Verify", "Type", "Answer"):
                 fields[k] = v.strip()
     return fields, conds, n_lines
 
@@ -888,7 +892,149 @@ def apply_det_keyword(question, model_output):
     return s.rstrip("\n") + f"\nKeyword: {label}"
 
 
-def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
+def _expr_tree(expr):
+    try:
+        return ast.parse(str(expr or "").strip(), mode="eval").body
+    except Exception:
+        return None
+
+
+def _subtree_value(node):
+    try:
+        return float(safe_calc(ast.unparse(node)))
+    except Exception:
+        return None
+
+
+def _expr_features(expr):
+    """Structural features used by formula-invariant and targeted-repair hard rules."""
+    tree = _expr_tree(expr)
+    if tree is None:
+        return None
+    ops = [type(n.op).__name__ for n in ast.walk(tree) if isinstance(n, ast.BinOp)]
+    consts = [float(n.value) for n in ast.walk(tree)
+              if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool)]
+    divs = [n for n in ast.walk(tree) if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div)]
+    pows = [n for n in ast.walk(tree) if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Pow)]
+    has_half = any(_subtree_value(d.right) == 2.0 for d in divs) or any(abs(c - 0.5) <= 1e-6 for c in consts)
+    return {
+        "tree": tree, "ops": ops, "consts": consts, "n_ops": len(ops),
+        "has_add": "Add" in ops, "has_sub": "Sub" in ops,
+        "has_mul": "Mult" in ops, "has_div": "Div" in ops,
+        "has_half": has_half,
+        "has_two": any(abs(c - 2.0) <= 1e-6 for c in consts),
+        "has_six": any(abs(c - 6.0) <= 1e-6 for c in consts),
+        "has_one": any(abs(c - 1.0) <= 1e-6 for c in consts),
+        "has_pi": any(abs(c - 3.14) <= 0.01 for c in consts),
+        "has_pow2": any(_subtree_value(p.right) == 2.0 for p in pows),
+        "has_pow3": any(_subtree_value(p.right) == 3.0 for p in pows),
+    }
+
+
+def formula_structure_violation(question, expr):
+    """Hard Rule 1: required structural skeleton of a recognized formula family.
+
+    Only high-confidence Chinese question cues are checked; violations are genuine
+    structural omissions (e.g. triangle area missing /2, cuboid volume as a+b+h),
+    not alternative valid algebraic forms.
+    """
+    f = _expr_features(expr)
+    if f is None:
+        return None  # calc_error already reported
+    q = str(question or "")
+    ops = f["ops"]
+    n_mul = ops.count("Mult")
+    # triangle area (direct forward only; inverse / scaling / parallelogram questions excluded)
+    inv_tri = any(k in q for k in ("高是多少", "求对应的高", "它的高", "底是多少", "求这个三角形的高",
+                                   "扩大", "等底等高", "平行四边形", "增加"))
+    if ("三角形" in q and "面积是多少" in q and "周长" not in q and "高" in q
+            and "底" in q and not inv_tri):
+        if not f["has_half"]:
+            return "triangle_area_missing_half"
+    # trapezoid area (direct forward only; inverse / scaling / extension questions excluded)
+    inv_trap = any(k in q for k in ("高是多少", "求这个梯形的高", "下底是多少", "上底是多少",
+                                    "扩大", "上底延长", "组成"))
+    if ("梯形" in q and "面积是多少" in q and "上底" in q and "下底" in q and "高" in q
+            and "的和" not in q and "三角形" not in q and not inv_trap):
+        if not (f["has_half"] and f["has_add"]):
+            return "trapezoid_area_missing_half_or_sum"
+    # circle circumference: 2*pi*r
+    if "圆" in q and ("周长" in q or "铁丝" in q or "围栏" in q) and "面积" not in q and ("3.14" in q or "π" in q):
+        if not (f["has_two"] and f["has_pi"]):
+            return "circle_perim_missing_2pi"
+    # circle area: pi*r*r (or pi*(d/2)^2)
+    if "圆" in q and "面积" in q and ("3.14" in q or "π" in q):
+        if not (f["has_pi"] and (f["has_pow2"] or f["has_half"] or n_mul >= 2)):
+            return "circle_area_missing_pi_or_square"
+    # cuboid volume: a*b*h (direct 3-dimension product, no +/-)
+    vol_direct = ("长方体" in q and ("体积" in q or "容积" in q) and "表面积" not in q
+                  and ("长、宽、高" in q or "长是" in q)
+                  and not any(k in q for k in ("剪去", "容积是", "底面是", "扩大", "水箱的容积")))
+    if vol_direct:
+        if not (n_mul >= 2 and "Add" not in ops and "Sub" not in ops):
+            return "cuboid_volume_missing_triple_product"
+    # cuboid surface: 2*(ab+ah+bh)
+    surf_direct = ("长方体" in q and "表面积是多少" in q and "长" in q and "宽" in q and "高" in q
+                   and "剪去" not in q)
+    if surf_direct:
+        if not (f["has_two"] and f["has_add"] and n_mul >= 3):
+            return "cuboid_surface_missing_2ab_ah_bh"
+    # cube volume: a^3 or a*a*a
+    if "正方体" in q and "体积" in q and "棱长" in q:
+        if not (f["has_pow3"] or n_mul >= 2):
+            return "cube_volume_missing_cube"
+    # cube surface: 6*a*a
+    if "正方体" in q and "表面积" in q and "棱长" in q:
+        if not (f["has_six"] and f["has_mul"]):
+            return "cube_surface_missing_6a2"
+    # arithmetic sequence sum: .../2
+    if ("等差数列" in q or ("首项" in q and "末项" in q)) and "和" in q and ("前" in q or "项的和" in q):
+        if not (f["has_half"] and f["has_mul"]):
+            return "arith_sum_missing_half"
+    # arithmetic sequence nth (forward only): a1+(n-1)*d -> needs the -1 index offset
+    fwd_nth = ("项是多少" in q or "个数是多少" in q) and (
+        ("首项" in q and "公差" in q) or
+        ("第1个数" in q and ("比前一个数大" in q or "比前一个数少" in q))
+    )
+    if fwd_nth and "和" not in q:
+        if not (f["has_one"] and (f["has_mul"] or f["has_div"])):
+            return "arith_nth_missing_n_minus_1"
+    return None
+
+
+def repair_target_violation(repair_text, prev_attempt, question):
+    """Hard Rule 2: a Stage: REPAIR attempt must be a targeted completion, not a rewrite.
+
+    All valid problem numbers used in the failed first attempt must be preserved,
+    and the repaired expression must strictly augment structure (more operators or
+    more condition numbers) without shrinking the expression.
+    """
+    rf, _, _ = parse_attempt(repair_text)
+    pf, _, _ = parse_attempt(prev_attempt)
+    re_, pe_ = rf.get("Expression", ""), pf.get("Expression", "")
+    if not re_ or not pe_:
+        return "repair_missing_expression"
+    rf_f, pf_f = _expr_features(re_), _expr_features(pe_)
+    if rf_f is None or pf_f is None:
+        return "repair_expr_syntax"
+    q_nums = numbers_in(strip_subq_markers(question))
+    r_nums = [x for x in numbers_in(re_) if not _near(x, EXPR_CONSTANTS, 1e-5)]
+    p_nums = [x for x in numbers_in(pe_) if not _near(x, EXPR_CONSTANTS, 1e-5)]
+    p_valid = [x for x in p_nums if _near(x, q_nums, 1e-5)]
+    dropped = [num_str(x) for x in p_valid if not _near(x, r_nums, 1e-5)]
+    if dropped:
+        return "repair_dropped_conditions:" + ",".join(dropped)
+    if rf_f["n_ops"] < pf_f["n_ops"]:
+        return "repair_fewer_operators"
+    if len(re_.replace(" ", "")) < len(pe_.replace(" ", "")):
+        return "repair_shrank_expression"
+    if rf_f["n_ops"] == pf_f["n_ops"] and len(r_nums) == len(p_nums):
+        return "repair_not_augmented"
+    return None
+
+
+def verify_attempt(text, question, strict_missing=True, extra_allowed=None,
+                   expect_stage=None, prev_attempt=None, strict_stage=False):
     fields, conds, n_lines = parse_attempt(text)
     non_dist = [c for c in conds if not c[2]]
     all_vals = {c[1] for c in conds}
@@ -1044,9 +1190,35 @@ def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
             if c_cnt > 0 and e_cnt > c_cnt:
                 repeat_vals.append(num_str(v))
 
+    # Explicit stage-switch check (Hard Rule 2, part A)
+    stage_val = fields.get("Stage")
+    if expect_stage and stage_val and stage_val.upper() != expect_stage.upper():
+        issues.append("stage_mismatch")
+    elif strict_stage and expect_stage and not stage_val:
+        issues.append("stage_mismatch")
+
+    # Hard Rule 1: formula structural skeleton
+    if expr_value is not None:
+        fv = formula_structure_violation(question, expr)
+        if fv:
+            issues.append("formula_structure_fail")
+
+    # Hard Rule 2, part B: targeted completion on Stage: REPAIR
+    repair_reason = None
+    if expect_stage == STAGE_REPAIR and prev_attempt:
+        repair_reason = repair_target_violation(text, prev_attempt, question)
+        if repair_reason:
+            issues.append("repair_not_targeted")
+
     verdict = "PASS" if not issues else "FAIL"
     if "calc_error" in issues or "no_expression" in issues:
         issue = "calc_error"
+    elif "stage_mismatch" in issues:
+        issue = "stage_mismatch"
+    elif "formula_structure_fail" in issues:
+        issue = "formula_structure_fail"
+    elif "repair_not_targeted" in issues:
+        issue = "repair_not_targeted"
     elif "cond_not_in_problem" in issues:
         issue = "cond_not_in_problem"
     elif dup_vals:
@@ -1078,11 +1250,14 @@ def verify_attempt(text, question, strict_missing=True, extra_allowed=None):
         f"duplicate_conditions=[{', '.join(dup_vals)}]; "
         f"repeated_operands=[{', '.join(repeat_vals)}]; "
         f"unused_conditions=[{', '.join(unused_vals)}]; "
+        f"formula_structure={'FAIL:' + str(fv) if expr_value is not None and fv else 'ok'}; "
+        f"repair_target={'FAIL:' + str(repair_reason) if repair_reason else 'ok'}; "
         f"issues=[{', '.join(issues)}]; verdict={verdict}; issue={issue}"
     )
     return {
         "verdict": verdict, "feedback": feedback, "expr_value": expr_value,
         "issues": issues, "issue": issue, "fields": fields, "conds": conds,
+        "formula_structure_fail": fv, "repair_target_fail": repair_reason,
         "missing": missing, "dup_vals": dup_vals, "repeat_vals": repeat_vals,
         "type_ok": type_ok, "verify_ok": verify_ok, "count_ok": count_ok,
         "strict_missing": strict_missing, "calc_kind": calc_kind,
@@ -1231,9 +1406,11 @@ def _expr_cand_score(v):
     return s
 
 
-def improve_attempt_expression(text, question, strict_missing=True, extra_allowed=None, prev_text=None):
+def improve_attempt_expression(text, question, strict_missing=True, extra_allowed=None,
+                               prev_text=None, expect_stage=None, prev_attempt=None):
     """Pure-CPU candidate-expression reranking: keep model's Expression unless a variant scores clearly better."""
-    v0 = verify_attempt(text, question, strict_missing=strict_missing, extra_allowed=extra_allowed)
+    v0 = verify_attempt(text, question, strict_missing=strict_missing, extra_allowed=extra_allowed,
+                        expect_stage=expect_stage, prev_attempt=prev_attempt)
     if v0["verdict"] == "PASS":
         return text, v0, None
     fields0, conds0, _ = parse_attempt(text)
@@ -1255,29 +1432,44 @@ def improve_attempt_expression(text, question, strict_missing=True, extra_allowe
             t2 = text.rstrip() + f"\nExpression: {c}"
         # Drop stale Verify line from the replaced expression so verification checks the new one cleanly
         t2 = re.sub(r"(?m)^\s*Verify\s*:.*$\n?", "", t2).rstrip()
-        v = verify_attempt(t2, question, strict_missing=strict_missing, extra_allowed=extra_allowed)
+        v = verify_attempt(t2, question, strict_missing=strict_missing, extra_allowed=extra_allowed,
+                           expect_stage=expect_stage, prev_attempt=prev_attempt)
         sc = _expr_cand_score(v)
         if sc > best_s + 10:
             best_s, best_t, best_v = sc, t2, v
     if best_t is not None:
         return best_t, best_v, (orig_expr, best_v["fields"].get("Expression", ""))
     return text, v0, None
-
-
 def round1_prompt(question, extra_context=None):
     ctx = f" {extra_context}" if extra_context else ""
-    return (f"User: {question}{ctx} Read the problem. List every numeric condition as C1..Cn, then Goal, Plan, "
-            "Expression and Verify.\nAssistant:")
+    return (f"User: {question}{ctx} [Stage: SOLVE] Read the problem. List every numeric condition as C1..Cn, then Goal, Plan, "
+            "Expression and Verify. Start with Stage: SOLVE.\nAssistant:")
 
 
 def round2_prompt(question, attempt_text, feedback, extra_context=None):
     ctx = f" {extra_context}" if extra_context else ""
     return (f"User: {question}{ctx}\nAssistant-attempt: {attempt_text}\n{feedback}\n"
-            "User: Fix the attempt using the tool feedback. Rewrite all conditions and the expression.\nAssistant:")
+            "User: [Stage: REPAIR] Fix the attempt using the tool feedback. Rewrite all conditions and the expression. "
+            "Start with Stage: REPAIR and preserve valid numbers from the first attempt.\nAssistant:")
 
 
 def confirm_target():
     return "Confirm: answer unchanged"
+
+
+def strip_stage(text: str) -> str:
+    return re.sub(r"(?m)^\s*Stage\s*:\s*\S+\s*\n", "", str(text or ""), count=1).lstrip("\n")
+
+
+def build_r2_target(v_gold_text: str, v1: dict, patch: str = None) -> str:
+    """Round-2 training target: explicit Stage: REPAIR + classified failure + targeted patch."""
+    if v1["verdict"] == "PASS":
+        return confirm_target()
+    lines = [f"Stage: {STAGE_REPAIR}", f"Fix: {classify_error(v1)}"]
+    if patch:
+        lines.append(f"Patch: {patch}")
+    lines.append(strip_stage(v_gold_text))
+    return "\n".join(lines)
 
 
 # ---------------- model inference + v2 orchestration ----------------
@@ -1517,12 +1709,19 @@ def init():
 ERROR_CODES = (
     "missing_operand", "missing_cond", "halluc_cond", "div_zero",
     "expr_syntax", "dup_operand", "wrong_op", "verify_eq", "type_int",
+    "formula_structure", "repair_not_targeted", "stage_mismatch",
 )
 
 
 def classify_error(v: dict) -> str:
-    """Map a failed verification dict to one of the 9 closed error codes."""
+    """Map a failed verification dict to one of the closed error codes."""
     issues = set(v.get("issues", []))
+    if "stage_mismatch" in issues:
+        return "stage_mismatch"
+    if "formula_structure_fail" in issues:
+        return "formula_structure"
+    if "repair_not_targeted" in issues:
+        return "repair_not_targeted"
     if "calc_error" in issues or "no_expression" in issues:
         ck = v.get("calc_kind") or "expr_syntax"
         if ck in ("div_zero", "missing_operand"):
@@ -1572,6 +1771,7 @@ def compact_r1_for_round2(v: dict) -> tuple:
             break
     # Keep Count consistent with the deduplicated C lines shown in the compact context
     lines.append(f"Count: {len(lines)}")
+    lines.insert(0, "Stage: SOLVE")
     if fields.get("Goal"):
         lines.append(f"Goal: {str(fields['Goal'])[:30]}")
     if fields.get("Expression"):
@@ -1585,6 +1785,10 @@ def compact_r1_for_round2(v: dict) -> tuple:
     code = classify_error(v)
     parts = [f"err={code}", f"expr_value={num_str(v['expr_value']) if v.get('expr_value') is not None else 'error'}", "verdict=FAIL"]
     fixes = []
+    if v.get("formula_structure_fail"):
+        fixes.append("restore_formula_skeleton=" + str(v["formula_structure_fail"]))
+    if v.get("repair_target_fail"):
+        fixes.append("targeted_patch_only=" + str(v["repair_target_fail"]))
     if code == "missing_operand":
         fixes.append("fill_missing_number_in_expr")
     elif code == "div_zero":
@@ -1918,10 +2122,12 @@ def run_inference(question: str, mode: str = "v2", emit=None):
                          lambda stxt: say({"type": "delta", "round": r1, "text": stxt}))
         tot_prompt_tok += len(p1); tot_gen_tok += g1
         say({"type": "stage", "round": r1, "stage": "verifying", "label": "Tool verify · 正在校验表达式与逆运算…"})
-        v1 = verify_attempt(a1, q_text, strict_missing=strict_missing, extra_allowed=extra_allowed)
+        v1 = verify_attempt(a1, q_text, strict_missing=strict_missing, extra_allowed=extra_allowed,
+                            expect_stage=STAGE_SOLVE)
         chg1 = None
         if v1["verdict"] != "PASS":
-            a1, v1, chg1 = improve_attempt_expression(a1, q_text, strict_missing=strict_missing, extra_allowed=extra_allowed)
+            a1, v1, chg1 = improve_attempt_expression(a1, q_text, strict_missing=strict_missing, extra_allowed=extra_allowed,
+                                                      expect_stage=STAGE_SOLVE)
         a1 = apply_det_keyword(q_text, a1)
         say({"type": "attempt_text", "round": r1, "text": a1})
         val1, alt1, src1 = pick_from_verify(v1)
@@ -1946,11 +2152,13 @@ def run_inference(question: str, mode: str = "v2", emit=None):
                              lambda stxt: say({"type": "delta", "round": r2, "text": stxt}))
             tot_prompt_tok += len(p2); tot_gen_tok += g2
             say({"type": "stage", "round": r2, "stage": "verifying", "label": "Tool verify · 复核第二轮…"})
-            v2 = verify_attempt(a2, q_text, strict_missing=strict_missing, extra_allowed=extra_allowed)
+            v2 = verify_attempt(a2, q_text, strict_missing=strict_missing, extra_allowed=extra_allowed,
+                            expect_stage=STAGE_REPAIR, prev_attempt=a1)
             chg2 = None
             if v2["verdict"] != "PASS":
                 a2, v2, chg2 = improve_attempt_expression(a2, q_text, strict_missing=strict_missing,
-                                                         extra_allowed=extra_allowed, prev_text=a1)
+                                                         extra_allowed=extra_allowed, prev_text=a1,
+                                                         expect_stage=STAGE_REPAIR, prev_attempt=a1)
             a2 = apply_det_keyword(q_text, a2)
             say({"type": "attempt_text", "round": r2, "text": a2})
             val2, alt2, src2 = pick_from_verify(v2)
