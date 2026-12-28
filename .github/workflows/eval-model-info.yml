@@ -8,9 +8,33 @@ permissions:
 
 jobs:
   eval-unified:
-    name: eval all 4 model-info cards under one suite
+    name: unified-eval-${{ matrix.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: flash_s10_recover
+            repo: tryoooooofff/EEA-api
+            tag: v30m-flash2-s10-recover
+            file: model30m_flash2_s10_recover.onnx
+            ckpt_tag: flash-v2-s10-recover
+          - name: pro_s9
+            repo: tryoooooofff/EEA-api
+            tag: v95m-s9
+            file: model95m.onnx
+            ckpt_tag: posttrain-95m-s9-formula
+          - name: flash_v2
+            repo: tryoooooofff/EEA-api
+            tag: v30m-flash2
+            file: model30m.onnx
+            ckpt_tag: flash-v2-final
+          - name: pro_s5
+            repo: tryoooooofff/EEA-api
+            tag: v95m-s5
+            file: model95m.onnx
+            ckpt_tag: posttrain-95m-s5
     steps:
       - name: Sparse checkout scripts from private EEA
         run: |
@@ -37,7 +61,7 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install sentencepiece onnx onnxscript onnxruntime numpy
 
-      - name: Download frozen dev sets
+      - name: Download frozen dev sets and model
         env:
           GH_TOKEN: ${{ secrets.EEA_PAT }}
         run: |
@@ -46,64 +70,36 @@ jobs:
             -p dev.jsonl -p keyword_dev.jsonl -p formula_dev.jsonl -D /tmp/ref --clobber
           gh release download pro-s7-r2-data -R tryoooooofff/EEA \
             -p confirm_check.jsonl -D /tmp/ref --clobber
-          ls -lh /tmp/ref
+          gh release download "${{ matrix.tag }}" -R "${{ matrix.repo }}" \
+            -p "${{ matrix.file }}" -D /tmp/models --clobber
+          mv "/tmp/models/${{ matrix.file }}" "/tmp/models/model.onnx"
+          gh release download "${{ matrix.ckpt_tag }}" -R tryoooooofff/EEA \
+            -p model.pt -D /tmp/models --clobber
 
-      - name: Evaluate all 4 models under identical suite
+      - name: Run unified suite
+        id: run
         env:
-          GH_TOKEN: ${{ secrets.EEA_PAT }}
           PYTHONPATH: ${{ github.workspace }}/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44
-          OMP_NUM_THREADS: "4"
+          OMP_NUM_THREADS: "2"
         run: |
           D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
           SPM="$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model"
           CODE="$D/m15_16_2_12/scripts/nla_foundation_model.py"
           SCR="$D/m15_16_2_44"
-          MODELS=(
-            "flash_s10_recover|tryoooooofff/EEA-api|v30m-flash2-s10-recover|model30m_flash2_s10_recover.onnx|flash-v2-s10-recover"
-            "pro_s9|tryoooooofff/EEA-api|v95m-s9|model95m.onnx|posttrain-95m-s9-formula"
-            "flash_v2|tryoooooofff/EEA-api|v30m-flash2|model30m.onnx|flash-v2-final"
-            "pro_s5|tryoooooofff/EEA-api|v95m-s5|model95m.onnx|posttrain-95m-s5"
-          )
-          for spec in "${MODELS[@]}"; do
-            IFS='|' read -r name repo tag file ckpt_tag <<< "$spec"
-            echo "=== evaluating $name ==="
-            gh release download "$tag" -R "$repo" -p "$file" -D /tmp/models --clobber
-            mv "/tmp/models/$file" "/tmp/models/$name.onnx"
-            gh release download "$ckpt_tag" -R tryoooooofff/EEA -p model.pt -D /tmp/models --clobber
-            mv /tmp/models/model.pt "/tmp/models/$name.pt"
-            python -u "$SCR/eval_pipeline_suite.py" \
-              --onnx "/tmp/models/$name.onnx" --model_ckpt "/tmp/models/$name.pt" \
-              --model_code "$CODE" --spm "$SPM" \
-              --dev /tmp/ref/dev.jsonl --formula_dev /tmp/ref/formula_dev.jsonl \
-              --tag "$name" --out "${name}_suite.json" \
-              --n_dev 60 --n_retry 24 --n_formula 80 --max_new_formula 160
-            PYTHONPATH="$SCR" python -u "$SCR/eval_keyword_det_s8.py" \
-              --onnx "/tmp/models/$name.onnx" --spm "$SPM" \
-              --kw_dev /tmp/ref/keyword_dev.jsonl --out "${name}_kw.json" \
-              --limit 165 --threads 4 --max_new 160
-            PYTHONPATH="$SCR" python -u "$SCR/eval_confirm_s7r2.py" \
-              --onnx "/tmp/models/$name.onnx" --spm "$SPM" \
-              --confirm_dev /tmp/ref/confirm_check.jsonl --out "${name}_confirm.json" \
-              --ctx_len 640 --max_new 32 --threads 4
-            rm -f "/tmp/models/$name.onnx" "/tmp/models/$name.pt"
-          done
-          python - <<'PY'
-          import json
-          for name in ["flash_s10_recover", "pro_s9", "flash_v2", "pro_s5"]:
-              s = json.load(open(f"{name}_suite.json"))
-              k = json.load(open(f"{name}_kw.json"))
-              c = json.load(open(f"{name}_confirm.json"))
-              dv, fm = s["dev_official"], s["formula_dev"]
-              de = (k.get("modes") or {}).get("det_expr", {})
-              print(name,
-                    "formula=", fm["pipeline_trusted_acc"],
-                    "dev=", dv["pipeline_trusted_acc"],
-                    "retry=", dv["retry_expr_acc"],
-                    "fix_tag=", dv["retry_fix_tag_acc"],
-                    "confirm=", c.get("confirm_rate"),
-                    "kw_recall=", de.get("expected_kw_recall"),
-                    "kw_exact=", de.get("exact_match_rate"))
-          PY
+          python -u "$SCR/eval_pipeline_suite.py" \
+            --onnx /tmp/models/model.onnx --model_ckpt /tmp/models/model.pt \
+            --model_code "$CODE" --spm "$SPM" \
+            --dev /tmp/ref/dev.jsonl --formula_dev /tmp/ref/formula_dev.jsonl \
+            --tag "${{ matrix.name }}" --out "${{ matrix.name }}_suite.json" \
+            --n_dev 60 --n_retry 24 --n_formula 80 --max_new_formula 160
+          PYTHONPATH="$SCR" python -u "$SCR/eval_keyword_det_s8.py" \
+            --onnx /tmp/models/model.onnx --spm "$SPM" \
+            --kw_dev /tmp/ref/keyword_dev.jsonl --out "${{ matrix.name }}_kw.json" \
+            --limit 165 --threads 2 --max_new 160
+          PYTHONPATH="$SCR" python -u "$SCR/eval_confirm_s7r2.py" \
+            --onnx /tmp/models/model.onnx --spm "$SPM" \
+            --confirm_dev /tmp/ref/confirm_check.jsonl --out "${{ matrix.name }}_confirm.json" \
+            --ctx_len 640 --max_new 32 --threads 2
 
       - name: Upload unified eval artifacts to private release
         if: always()
@@ -113,6 +109,6 @@ jobs:
           gh release create model-info-eval -R tryoooooofff/EEA \
             --title "Model Info unified benchmark artifacts" \
             --notes "Same verify.py, frozen 60 dev + 80 formula + 24 retry + 165 kw + 24 confirm, max_new 160." || true
-          for f in *_suite.json *_kw.json *_confirm.json; do
+          for f in ${{ matrix.name }}_suite.json ${{ matrix.name }}_kw.json ${{ matrix.name }}_confirm.json; do
             [ -f "$f" ] && gh release upload model-info-eval -R tryoooooofff/EEA "$f" --clobber || true
           done
