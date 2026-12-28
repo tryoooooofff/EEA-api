@@ -1,0 +1,118 @@
+name: Model Info unified benchmark (private)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  eval-unified:
+    name: eval all 4 model-info cards under one suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Sparse checkout scripts from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/scripts/nla_foundation_model.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install sentencepiece onnx onnxscript onnxruntime numpy
+
+      - name: Download frozen dev sets
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          mkdir -p /tmp/ref /tmp/models
+          gh release download flash-s10-data -R tryoooooofff/EEA \
+            -p dev.jsonl -p keyword_dev.jsonl -p formula_dev.jsonl -D /tmp/ref --clobber
+          gh release download pro-s7-r2-data -R tryoooooofff/EEA \
+            -p confirm_check.jsonl -D /tmp/ref --clobber
+          ls -lh /tmp/ref
+
+      - name: Evaluate all 4 models under identical suite
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+          PYTHONPATH: ${{ github.workspace }}/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44
+          OMP_NUM_THREADS: "4"
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          SPM="$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model"
+          CODE="$D/m15_16_2_12/scripts/nla_foundation_model.py"
+          SCR="$D/m15_16_2_44"
+          MODELS=(
+            "flash_s10_recover|tryoooooofff/EEA-api|v30m-flash2-s10-recover|model30m_flash2_s10_recover.onnx|flash-v2-s10-recover"
+            "pro_s9|tryoooooofff/EEA-api|v95m-s9|model95m.onnx|posttrain-95m-s9-formula"
+            "flash_v2|tryoooooofff/EEA-api|v30m-flash2|model30m.onnx|flash-v2-final"
+            "pro_s5|tryoooooofff/EEA-api|v95m-s5|model95m.onnx|posttrain-95m-s5"
+          )
+          for spec in "${MODELS[@]}"; do
+            IFS='|' read -r name repo tag file ckpt_tag <<< "$spec"
+            echo "=== evaluating $name ==="
+            gh release download "$tag" -R "$repo" -p "$file" -D /tmp/models --clobber
+            mv "/tmp/models/$file" "/tmp/models/$name.onnx"
+            gh release download "$ckpt_tag" -R tryoooooofff/EEA -p model.pt -D /tmp/models --clobber
+            mv /tmp/models/model.pt "/tmp/models/$name.pt"
+            python -u "$SCR/eval_pipeline_suite.py" \
+              --onnx "/tmp/models/$name.onnx" --model_ckpt "/tmp/models/$name.pt" \
+              --model_code "$CODE" --spm "$SPM" \
+              --dev /tmp/ref/dev.jsonl --formula_dev /tmp/ref/formula_dev.jsonl \
+              --tag "$name" --out "${name}_suite.json" \
+              --n_dev 60 --n_retry 24 --n_formula 80 --max_new_formula 160
+            PYTHONPATH="$SCR" python -u "$SCR/eval_keyword_det_s8.py" \
+              --onnx "/tmp/models/$name.onnx" --spm "$SPM" \
+              --kw_dev /tmp/ref/keyword_dev.jsonl --out "${name}_kw.json" \
+              --limit 165 --threads 4 --max_new 160
+            PYTHONPATH="$SCR" python -u "$SCR/eval_confirm_s7r2.py" \
+              --onnx "/tmp/models/$name.onnx" --spm "$SPM" \
+              --confirm_dev /tmp/ref/confirm_check.jsonl --out "${name}_confirm.json" \
+              --ctx_len 640 --max_new 32 --threads 4
+            rm -f "/tmp/models/$name.onnx" "/tmp/models/$name.pt"
+          done
+          python - <<'PY'
+          import json
+          for name in ["flash_s10_recover", "pro_s9", "flash_v2", "pro_s5"]:
+              s = json.load(open(f"{name}_suite.json"))
+              k = json.load(open(f"{name}_kw.json"))
+              c = json.load(open(f"{name}_confirm.json"))
+              dv, fm = s["dev_official"], s["formula_dev"]
+              de = (k.get("modes") or {}).get("det_expr", {})
+              print(name,
+                    "formula=", fm["pipeline_trusted_acc"],
+                    "dev=", dv["pipeline_trusted_acc"],
+                    "retry=", dv["retry_expr_acc"],
+                    "fix_tag=", dv["retry_fix_tag_acc"],
+                    "confirm=", c.get("confirm_rate"),
+                    "kw_recall=", de.get("expected_kw_recall"),
+                    "kw_exact=", de.get("exact_match_rate"))
+          PY
+
+      - name: Upload unified eval artifacts to private release
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          gh release create model-info-eval -R tryoooooofff/EEA \
+            --title "Model Info unified benchmark artifacts" \
+            --notes "Same verify.py, frozen 60 dev + 80 formula + 24 retry + 165 kw + 24 confirm, max_new 160." || true
+          for f in *_suite.json *_kw.json *_confirm.json; do
+            [ -f "$f" ] && gh release upload model-info-eval -R tryoooooofff/EEA "$f" --clobber || true
+          done
