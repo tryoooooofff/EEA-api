@@ -2172,6 +2172,15 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
 .mstat .v{font-size:13.5px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
 .mcard-pos{font-size:12.5px;line-height:1.65;color:var(--muted)}
 .mcard-pos b{color:var(--text);font-weight:500;margin-right:6px}
+.mi-sec{margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}
+.mi-sec h4{margin:0 0 10px;font-size:13.5px;font-weight:600;color:var(--text)}
+.mi-steps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.mi-step{background:var(--panel);border:1px solid var(--border);border-radius:9px;padding:11px 13px;font-size:12px;line-height:1.65;color:var(--muted)}
+.mi-step b{color:var(--text);font-weight:600;display:block;margin-bottom:3px}
+.mi-bullets{margin:0;padding-left:18px;font-size:12px;line-height:1.75;color:var(--muted)}
+.mi-bullets li{margin:4px 0}
+.mi-bullets b{color:var(--text);font-weight:600}
+.mcard-tag.current{background:rgba(47,95,224,.14);color:#3d6ef0;border-color:transparent}
 .modal h3{margin:0 0 8px;font-size:16px}
 .modal p{font-size:12.5px;color:var(--muted);margin:0 0 14px;line-height:1.6}
 .modal input{width:100%;margin-bottom:10px}
@@ -2240,6 +2249,11 @@ html[data-theme="light"] .mscore-main .v,html[data-theme="light"] .mstat .v{colo
 html[data-theme="light"] .mstat{border-right-color:#e2e6ee}
 html[data-theme="light"] .mcard-pos{color:#4b5563}
 html[data-theme="light"] .mcard-pos b{color:#111827}
+html[data-theme="light"] .mi-sec{border-top-color:#e2e6ee}
+html[data-theme="light"] .mi-sec h4,html[data-theme="light"] .mi-step b,html[data-theme="light"] .mi-bullets b{color:#111827}
+html[data-theme="light"] .mi-step{background:#ffffff;border-color:#e2e6ee;color:#4b5563}
+html[data-theme="light"] .mi-bullets{color:#4b5563}
+html[data-theme="light"] .mcard-tag.current{background:#edf2fe;color:#2b5ce6}
 html[data-theme="light"] .klist{color:#475467}
 </style></head><body>
 <aside>
@@ -2386,10 +2400,25 @@ html[data-theme="light"] .klist{color:#475467}
       <h3>模型介绍</h3>
       <button class="btn ghost sm" id="closeModelInfo">关闭</button>
     </div>
-    <p class="mi-note">固定测评榜单：同题同管线留出 96 题（中文真题 20 · 英文留出 20 · GSM8K 20 · 工具失败重试 24 · Confirm 12）。综合得分 = 五项得分之和 ÷ 5。</p>
+    <p class="mi-note">下方 96 题固定榜单为历史版本的同管线留出评测；当前 NLA-v2.4-Pro (95M) 已升级为 S9 公式增强权重，采用新的 80 题公式留出集 + 60 题原 dev 评测口径，详见各卡片与下方说明。</p>
     <div class="mi-grid">
       <div class="mcard">
-        <div class="mcard-top"><span class="mcard-name">NLA-v2.3-Pro</span><span class="mcard-tag default">默认模型</span></div>
+        <div class="mcard-top"><span class="mcard-name">NLA-v2.4-Pro (95M)</span><span class="mcard-tag current">当前使用</span></div>
+        <div class="mcard-params">95M 参数（95,377,152）· 上下文 640 tokens · KV-cache int8 权重 172.9 MB · 运行内存 ~420–470 MB · S9 公式增强权重（v95m-s9）</div>
+        <div class="mscore">
+          <div class="mscore-main"><span class="k">当前权重</span><span class="v">S9</span></div>
+          <div class="mscore-items">
+            <div class="mstat"><span class="k">公式测试</span><span class="v">13.75%</span></div>
+            <div class="mstat"><span class="k">原 dev</span><span class="v">11.67%</span></div>
+            <div class="mstat"><span class="k">纠错标签</span><span class="v">62.5%</span></div>
+            <div class="mstat"><span class="k">Confirm</span><span class="v">100%</span></div>
+            <div class="mstat"><span class="k">Keyword 召回</span><span class="v">89.5%</span></div>
+          </div>
+        </div>
+        <div class="mcard-pos"><b>适用场景</b>在 S7-R2 基础上继续训练公式与「关键词 + 条件 → 表达式」能力，长方形/正方形面积等基础公式明显增强；配合确定性 Keyword 解码，题面外幻觉词基本消除。适合带明确面积、周长、平均数条件的中文/英文应用题与直接算式。</div>
+      </div>
+      <div class="mcard">
+        <div class="mcard-top"><span class="mcard-name">NLA-v2.3-Pro</span><span class="mcard-tag beta">历史版本</span></div>
         <div class="mcard-params">95M 参数（95,377,152）· 上下文 640 tokens · KV-cache int8 权重 172.9 MB · 运行内存 ~420–470 MB</div>
         <div class="mscore">
           <div class="mscore-main"><span class="k">综合得分</span><span class="v">30.8</span></div>
@@ -2431,8 +2460,28 @@ html[data-theme="light"] .klist{color:#475467}
             <div class="mstat"><span class="k">Confirm</span><span class="v">83.3%</span></div>
           </div>
         </div>
-        <div class="mcard-pos"><b>适用场景</b>早期专项版本（相遇、追及、多小问与水管分率题型），保留作历史对照，日常使用建议选 NLA-v2.3-Pro。</div>
+        <div class="mcard-pos"><b>适用场景</b>早期专项版本（相遇、追及、多小问与水管分率题型），保留作历史对照，日常使用建议选 NLA-v2.4-Pro。</div>
       </div>
+    </div>
+    <div class="mi-sec">
+      <h4>工作原理 · 从题目到答案</h4>
+      <div class="mi-steps">
+        <div class="mi-step"><b>① 条件抽取（C1..Cn）</b>模型按协议列出题干中的数字条件；与求解无关的数字放进 C0 ignored，减少干扰项误代入。</div>
+        <div class="mi-step"><b>② 关键词 + 条件 → 表达式</b>Plan 行写出所用公式结构（如「长方形面积=长*宽」），Expression 行代入题面数字，模型不负责心算结果。</div>
+        <div class="mi-step"><b>③ 精确计算 + 逆运算校验</b>后端用基于精确分数的 AST 计算器求值，Verify 行做逆运算/代入校验；纯数字算式直接走计算器快路径，不调用模型。</div>
+        <div class="mi-step"><b>④ 自纠 + 关键词确定性解码</b>校验不通过时把工具反馈喂回模型做第二轮重写；Keyword 行由确定性 det_expr 规则生成（词必须在题面、算符须出现在 Expression），不参与判分，仅作展示。</div>
+      </div>
+    </div>
+    <div class="mi-sec">
+      <h4>当前版本能力与边界（S9 实测）</h4>
+      <ul class="mi-bullets">
+        <li><b>公式能力</b>80 题公式留出集 3.75% → 13.75%（3.7 倍）；其中正方形/平行四边形面积 20% → 70%、长方形面积 0% → 40%。</li>
+        <li><b>已知短板</b>等差数列、三角形/梯形面积、长方体表面积与体积在 80 题公式测试中仍为 0%；复杂多步公式请人工复核列式。</li>
+        <li><b>纠错退化</b>工具失败重试的修正标签准确率由 91.67% 降到 62.5%，60 题原 dev 由 13.33% 降到 11.67%；报错后建议再试一次或对照条件手算校验。</li>
+        <li><b>关键词解码</b>确定性 det_expr：165 题上 ungrounded_rate 0.0303、expected_kw_recall 0.8947、exact_match 0.9455，零额外推理开销，不依赖子代理模型。</li>
+        <li><b>结构常数</b>公式固有权重常数 {0.5, 1, 2, 3, 4, 6} 与单位换算常数 {10, 60, 100, 1000} 允许出现在 Expression 中；题目特定数字仍必须来自题干条件。</li>
+        <li><b>模型定位</b>95M 轻量专用模型，不是通用大模型；答案以计算器校验后的 Expression 结果为准，纯算术题无需等待模型生成。</li>
+      </ul>
     </div>
   </div>
 </div>
@@ -2914,7 +2963,7 @@ const I18N_ZH={"云端账号（跨设备同步设置与 Key）":"Cloud account (
   "95M 参数（95,377,152）· 上下文 512 tokens · 权重 173.6 MB · 运行内存 ~420–470 MB":"95M params (95,377,152) · 512-token context · weights 173.6 MB · RAM ~420–470 MB",
   "强化工程、函数关系与百分比/分数题，以及工具失败后的重试纠错；带 KV 缓存增量解码。通用短题快答可切 NLA-Flash-2.0。":"Specialized for engineering, function/relation, and percentage/fraction problems, plus retry after tool failures; incremental KV-cache decoding. Switch to NLA-Flash-2.0 for quick everyday questions.",
   "30M 轻量模型，侧重工具调用失败后的自我修正与算式重写；响应快、内存占用低，适合日常短题快答。":"Lightweight 30M model focused on self-correction and expression rewriting after tool failures. Fast and low-memory, ideal for quick everyday math.",
-  "早期专项版本（相遇、追及、多小问与水管分率题型），保留作历史对照，日常使用建议选 NLA-v2.3-Pro。":"Earlier specialist release (meet/chase, multi-part, and pipe-rate problems), kept for reference. For daily use, choose NLA-v2.3-Pro.",
+  "早期专项版本（相遇、追及、多小问与水管分率题型），保留作历史对照，日常使用建议选 NLA-v2.4-Pro。":"Earlier specialist release (meet/chase, multi-part, and pipe-rate problems), kept for reference. For daily use, choose NLA-v2.3-Pro.",
   "固定榜单 · 留出 96 题（同题同管线）":"Fixed benchmark · 96 held-out items (same items & pipeline)",
   "会话记录":"Chats","模型介绍":"Model Info","账户":"Account","新建会话":"New Chat",
   "生成":"Generate","关闭":"Close","保存并关闭":"Save & Close","取消":"Cancel",
@@ -2951,7 +3000,28 @@ const I18N_ZH={"云端账号（跨设备同步设置与 Key）":"Cloud account (
   "），或粘贴已有 Key。Key 仅保存在本浏览器 localStorage。":"), or paste an existing key. Stored in this browser's localStorage.",
   "）· 最大上下文 512 tokens · 权重 173 MB · 运行内存 ~420–470 MB":") · Max context 512 tokens · Weights 173 MB · RAM ~420–470 MB",
   "）· 最大上下文 512 tokens · 权重 173.6 MB · 运行内存 ~420–470 MB":") · Max context 512 tokens · Weights 173.6 MB · RAM ~420–470 MB",
-  "）· 最大上下文 512 tokens · 权重 70 MB · 运行内存 ~140 MB":") · Max context 512 tokens · Weights 70 MB · RAM ~140 MB"
+  "）· 最大上下文 512 tokens · 权重 70 MB · 运行内存 ~140 MB":") · Max context 512 tokens · Weights 70 MB · RAM ~140 MB",
+  "下方 96 题固定榜单为历史版本的同管线留出评测；当前 NLA-v2.4-Pro (95M) 已升级为 S9 公式增强权重，采用新的 80 题公式留出集 + 60 题原 dev 评测口径，详见各卡片与下方说明。":"The 96-item fixed benchmark below reflects historical versions on the same pipeline. Current NLA-v2.4-Pro (95M) uses S9 formula-enhanced weights and a new 80-item formula holdout + 60-item original dev evaluation; see the cards and notes below.",
+  "当前使用":"Current","当前权重":"Active weights","历史版本":"Legacy",
+  "公式测试":"Formula dev","原 dev":"Original dev","纠错标签":"Fix tag","Keyword 召回":"Keyword recall",
+  "95M 参数（95,377,152）· 上下文 640 tokens · KV-cache int8 权重 172.9 MB · 运行内存 ~420–470 MB · S9 公式增强权重（v95m-s9）":"95M params (95,377,152) · 640-token context · KV-cache int8 weights 172.9 MB · RAM ~420–470 MB · S9 formula-enhanced weights (v95m-s9)",
+  "在 S7-R2 基础上继续训练公式与「关键词 + 条件 → 表达式」能力，长方形/正方形面积等基础公式明显增强；配合确定性 Keyword 解码，题面外幻觉词基本消除。适合带明确面积、周长、平均数条件的中文/英文应用题与直接算式。":"Further trained from S7-R2 on formulas and keyword+condition -> Expression; basic area formulas (rectangle/square) improved markedly. Paired with deterministic Keyword decoding, out-of-question hallucinated hints are nearly eliminated. Best for CN/EN word problems with explicit area/perimeter/average conditions and direct expressions.",
+  "工作原理 · 从题目到答案":"How it works · from question to answer",
+  "① 条件抽取（C1..Cn）":"① Condition extraction (C1..Cn)",
+  "模型按协议列出题干中的数字条件；与求解无关的数字放进 C0 ignored，减少干扰项误代入。":"The model lists numeric conditions from the prompt; irrelevant numbers go to C0 ignored to avoid mis-substitution.",
+  "② 关键词 + 条件 → 表达式":"② Keywords + conditions -> Expression",
+  "Plan 行写出所用公式结构（如「长方形面积=长*宽」），Expression 行代入题面数字，模型不负责心算结果。":"The Plan line states the formula structure (e.g. rectangle area = length * width), and Expression substitutes prompt numbers; the model does not do mental arithmetic.",
+  "③ 精确计算 + 逆运算校验":"③ Exact calculation + inverse verification",
+  "后端用基于精确分数的 AST 计算器求值，Verify 行做逆运算/代入校验；纯数字算式直接走计算器快路径，不调用模型。":"The backend evaluates with an exact-fraction AST calculator and checks the Verify line; pure arithmetic goes straight to the calculator fast lane without invoking the model.",
+  "④ 自纠 + 关键词确定性解码":"④ Self-correction + deterministic Keyword decoding",
+  "校验不通过时把工具反馈喂回模型做第二轮重写；Keyword 行由确定性 det_expr 规则生成（词必须在题面、算符须出现在 Expression），不参与判分，仅作展示。":"On verification failure, tool feedback is fed back for a second-round rewrite. The Keyword line is generated deterministically (word must appear in the question, operator must appear in Expression) for display only; it never affects grading.",
+  "当前版本能力与边界（S9 实测）":"Current capabilities & limits (S9 measured)",
+  "公式能力":"Formula ability","80 题公式留出集 3.75% → 13.75%（3.7 倍）；其中正方形/平行四边形面积 20% → 70%、长方形面积 0% → 40%。":"80-item formula holdout improved 3.75% -> 13.75% (3.7x); square/parallelogram area 20% -> 70%, rectangle area 0% -> 40%.",
+  "已知短板":"Known gaps","等差数列、三角形/梯形面积、长方体表面积与体积在 80 题公式测试中仍为 0%；复杂多步公式请人工复核列式。":"Arithmetic sequences, triangle/trapezoid area, and cuboid surface/volume remain at 0% on the 80-item formula holdout; double-check complex multi-step formulas manually.",
+  "纠错退化":"Retry regression","工具失败重试的修正标签准确率由 91.67% 降到 62.5%，60 题原 dev 由 13.33% 降到 11.67%；报错后建议再试一次或对照条件手算校验。":"Retry fix-tag accuracy dropped 91.67% -> 62.5% and the original 60-item dev 13.33% -> 11.67%; after a tool error, retry once or cross-check the conditions manually.",
+  "关键词解码":"Keyword decoding","确定性 det_expr：165 题上 ungrounded_rate 0.0303、expected_kw_recall 0.8947、exact_match 0.9455，零额外推理开销，不依赖子代理模型。":"Deterministic det_expr on 165 items: ungrounded_rate 0.0303, expected_kw_recall 0.8947, exact_match 0.9455; zero extra inference cost and no sub-agent model needed.",
+  "结构常数":"Structural constants","公式固有权重常数 {0.5, 1, 2, 3, 4, 6} 与单位换算常数 {10, 60, 100, 1000} 允许出现在 Expression 中；题目特定数字仍必须来自题干条件。":"Formula constants {0.5, 1, 2, 3, 4, 6} and unit-conversion constants {10, 60, 100, 1000} are allowed in Expression; problem-specific numbers must still come from the prompt conditions.",
+  "模型定位":"Model positioning","95M 轻量专用模型，不是通用大模型；答案以计算器校验后的 Expression 结果为准，纯算术题无需等待模型生成。":"A 95M task-specific model, not a general-purpose LLM. Final answers follow the calculator-verified Expression; pure arithmetic needs no model generation.",
 };
 const I18N_PH={
   "输入数学问题（建议带数字条件的中文或英文应用题，或直接输入算式）…":"Enter a math problem (CN or EN word problem, or a plain expression)…",
