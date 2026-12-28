@@ -1,0 +1,245 @@
+name: Flash S10 structure-first (private)
+
+on:
+  workflow_dispatch:
+    inputs:
+      init_tag:
+        description: "Init checkpoint release tag on private EEA"
+        required: false
+        default: "flash-v2-final"
+      data_tag:
+        description: "Compact S10 dataset release tag on private EEA"
+        required: false
+        default: "flash-s10-data"
+      out_tag:
+        description: "Private output release tag on private EEA"
+        required: false
+        default: "flash-v2-s10"
+      seconds:
+        description: "Training seconds budget (1h = 3600)"
+        required: false
+        default: "3600"
+      lr:
+        description: "Learning rate"
+        required: false
+        default: "5e-6"
+      skip_train:
+        description: "Skip training and only evaluate existing out_tag checkpoint"
+        required: false
+        default: "false"
+      n_formula_eval:
+        description: "Formula held-out dev size"
+        required: false
+        default: "80"
+
+permissions:
+  contents: write
+
+jobs:
+  train-flash-s10:
+    name: flash-s10-structure-sft
+    if: ${{ inputs.skip_train != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Sparse checkout scripts from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/scripts/nla_foundation_model.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install sentencepiece
+
+      - name: Download Flash init checkpoint and compact S10 dataset
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          mkdir -p /tmp/init /tmp/s10data
+          gh release download "${{ inputs.init_tag }}" -R tryoooooofff/EEA -p model.pt -D /tmp/init --clobber
+          gh release download "${{ inputs.data_tag }}" -R tryoooooofff/EEA \
+            -p train.jsonl -p val.jsonl -p dev.jsonl -p formula_dev.jsonl -p manifest.json -D /tmp/s10data --clobber
+          ls -lh /tmp/init /tmp/s10data && nproc && free -h
+
+      - name: Train Flash S10 (Stage SOLVE / Stage REPAIR) with live checkpoint sync
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+          TORCH_THREADS: "4"
+        run: |
+          TAG="${{ inputs.out_tag }}"
+          gh release create "$TAG" -R tryoooooofff/EEA --title "Flash S10 structure-first (private)" \
+            --notes "30M Flash from flash-v2-final on compact S10 structure-first + targeted-repair data. Private research release, NOT published." || true
+          (
+            while true; do
+              sleep 90
+              if [ -f /tmp/s10out/latest/model.pt ]; then
+                (cd /tmp/s10out/latest && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber >/dev/null 2>&1) \
+                  && echo "[ckpt-sync] flash-s10 model.pt synced at $(date -u +%H:%M:%S)"
+              fi
+              for f in live_metrics.json events.jsonl; do
+                if [ -f /tmp/s10out/$f ]; then
+                  gh release upload "$TAG" -R tryoooooofff/EEA /tmp/s10out/$f --clobber >/dev/null 2>&1 || true
+                fi
+              done
+            done
+          ) &
+          SYNC_PID=$!
+          trap 'kill $SYNC_PID 2>/dev/null || true' EXIT
+
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          python -u "$D/m15_16_2_44/train_v2.py" \
+            --model /tmp/init/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --data_dir /tmp/s10data --out_dir /tmp/s10out \
+            --seconds "${{ inputs.seconds }}" --batch 8 --lr "${{ inputs.lr }}" \
+            --max_len 512 --eval_limit 40 --save_every 10 --skip_eval
+
+          kill $SYNC_PID 2>/dev/null || true
+          cp /tmp/s10data/manifest.json /tmp/s10out/manifest.json
+          (cd /tmp/s10out/final && gh release upload "$TAG" -R tryoooooofff/EEA model.pt --clobber)
+          gh release upload "$TAG" -R tryoooooofff/EEA \
+            /tmp/s10out/metrics.json /tmp/s10out/events.jsonl /tmp/s10out/live_metrics.json /tmp/s10out/manifest.json --clobber
+          gh release view "$TAG" -R tryoooooofff/EEA --json assets --jq '.assets[] | [.name,.size] | @tsv'
+
+  eval-flash-s10:
+    name: eval-flash-s10-onnx-pipeline-formula
+    needs: [train-flash-s10]
+    if: ${{ !cancelled() && (needs.train-flash-s10.result == 'success' || inputs.skip_train == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Sparse checkout scripts from private EEA
+        run: |
+          git init -q src
+          cd src
+          git remote add origin "https://x-access-token:${{ secrets.EEA_PAT }}@github.com/tryoooooofff/EEA.git"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          cat > .git/info/sparse-checkout <<'PATTERNS'
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/scripts/nla_foundation_model.py
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model
+          /eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44/
+          PATTERNS
+          git fetch --depth=1 --filter=blob:none origin main
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install sentencepiece onnx onnxscript onnxruntime numpy
+
+      - name: Download candidate, baseline and frozen dev sets
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          TAG="${{ inputs.out_tag }}"
+          mkdir -p /tmp/cand /tmp/base /tmp/ref
+          gh release download "$TAG" -R tryoooooofff/EEA -p model.pt -D /tmp/cand --clobber
+          gh release download "${{ inputs.init_tag }}" -R tryoooooofff/EEA -p model.pt -D /tmp/base --clobber
+          gh release download v30m-flash2 -R tryoooooofff/EEA-api -p model30m.onnx -D /tmp/base --clobber
+          gh release download "${{ inputs.data_tag }}" -R tryoooooofff/EEA \
+            -p dev.jsonl -p keyword_dev.jsonl -p formula_dev.jsonl -D /tmp/ref --clobber
+          gh release download pro-s7-r2-data -R tryoooooofff/EEA -p confirm_check.jsonl -D /tmp/ref --clobber
+
+      - name: Export Flash candidate KV int8 ONNX (parity gate)
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          PYTHONPATH="$D/m15_16_2_44" python -u "$D/m15_16_2_44/export_fv2_onnx.py" \
+            --model /tmp/cand/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model" \
+            --out model30m.onnx --summary export_summary.json
+          cat export_summary.json
+          python - <<'PY'
+          import json
+          s = json.load(open("export_summary.json"))
+          assert s.get("kv_cache") is True, f"KV export failed: {s}"
+          assert s.get("kv_parity", 0) >= 0.85, f"KV parity too low: {s}"
+          print("KV-cache export verified OK:", s)
+          PY
+
+      - name: Pipeline + formula_dev suite (same S10 verify.py, candidate vs baseline)
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44
+          OMP_NUM_THREADS: "4"
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir"
+          SPM="$D/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model"
+          python -u "$D/m15_16_2_44/eval_pipeline_suite.py" \
+            --onnx /tmp/base/model30m.onnx --model_ckpt /tmp/base/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$SPM" \
+            --dev /tmp/ref/dev.jsonl --formula_dev /tmp/ref/formula_dev.jsonl \
+            --tag FLASH_BASE --out flash_s10_baseline_suite.json \
+            --n_dev 60 --n_retry 24 --n_formula "${{ inputs.n_formula_eval }}" --max_new_formula 160
+          python -u "$D/m15_16_2_44/eval_pipeline_suite.py" \
+            --onnx model30m.onnx --model_ckpt /tmp/cand/model.pt \
+            --model_code "$D/m15_16_2_12/scripts/nla_foundation_model.py" \
+            --spm "$SPM" \
+            --dev /tmp/ref/dev.jsonl --formula_dev /tmp/ref/formula_dev.jsonl \
+            --tag FLASH_S10 --out flash_s10_cand_suite.json \
+            --n_dev 60 --n_retry 24 --n_formula "${{ inputs.n_formula_eval }}" --max_new_formula 160
+
+      - name: Keyword det_expr and confirm retention
+        run: |
+          D="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_44"
+          SPM="$GITHUB_WORKSPACE/src/eaa-agent-platform-infrastructure/training/nla/m23-uir/m15_16_2_12/tokenizer/nla_bilingual_spm32k.model"
+          PYTHONPATH="$D" python -u "$D/eval_keyword_det_s8.py" \
+            --onnx model30m.onnx --spm "$SPM" \
+            --kw_dev /tmp/ref/keyword_dev.jsonl --out flash_s10_keyword_det_eval.json --limit 165 --threads 4
+          PYTHONPATH="$D" python -u "$D/eval_confirm_s7r2.py" \
+            --onnx model30m.onnx --spm "$SPM" \
+            --confirm_dev /tmp/ref/confirm_check.jsonl --out flash_s10_confirm_eval.json --ctx_len 640 --max_new 32 --threads 4
+
+      - name: Upload private artifacts and print comparison summary (NO public publish)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          TAG="${{ inputs.out_tag }}"
+          for f in model30m.onnx export_summary.json flash_s10_baseline_suite.json flash_s10_cand_suite.json flash_s10_keyword_det_eval.json flash_s10_confirm_eval.json; do
+            [ -f "$f" ] && gh release upload "$TAG" -R tryoooooofff/EEA "$f" --clobber || true
+          done
+          python - <<'EOF'
+          import json, os
+          def load(p):
+              return json.load(open(p)) if os.path.exists(p) else {}
+          b = load("flash_s10_baseline_suite.json")
+          c = load("flash_s10_cand_suite.json")
+          bd, cd = b.get("dev_official", {}), c.get("dev_official", {})
+          bf, cf = b.get("formula_dev", {}), c.get("formula_dev", {})
+          kwd, conf = load("flash_s10_keyword_det_eval.json"), load("flash_s10_confirm_eval.json")
+          print("=== Flash S10 vs Flash v2 baseline (same S10 verify.py, NO PUBLISH) ===")
+          print("60-dev pipeline_trusted_acc:", bd.get("pipeline_trusted_acc"), "->", cd.get("pipeline_trusted_acc"))
+          print("60-dev round1_trusted_acc:  ", bd.get("round1_trusted_acc"), "->", cd.get("round1_trusted_acc"))
+          print("24-retry expr / fix_tag:    ", (bd.get("retry_expr_acc"), bd.get("retry_fix_tag_acc")), "->", (cd.get("retry_expr_acc"), cd.get("retry_fix_tag_acc")))
+          print("80-formula pipeline/r1:     ", (bf.get("pipeline_trusted_acc"), bf.get("round1_trusted_acc")), "->", (cf.get("pipeline_trusted_acc"), cf.get("round1_trusted_acc")))
+          print("formula by_cat baseline:", {k: v["final_acc"] for k, v in (bf.get("by_cat") or {}).items()})
+          print("formula by_cat S10:     ", {k: v["final_acc"] for k, v in (cf.get("by_cat") or {}).items()})
+          de = (kwd.get("modes") or {}).get("det_expr", {})
+          print("KW det_expr:", {k: de.get(k) for k in ("ungrounded_rate", "expected_kw_recall", "exact_match_rate")})
+          print("confirm_rate:", conf.get("confirm_rate"))
+          EOF
+          echo "NOT PUBLISHED: online catalog unchanged; no EEA-api release or app.py modified."
