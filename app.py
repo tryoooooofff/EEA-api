@@ -2040,7 +2040,9 @@ HTML_PAGE = r"""<!doctype html>
 ::-webkit-scrollbar-thumb:hover{background:#3a527e;background-clip:padding-box}
 ::-webkit-scrollbar-corner{background:transparent}
 body{margin:0;font-family:Inter,system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);display:flex;height:100vh;overflow:hidden}
-aside{width:236px;background:var(--sb);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:18px 14px}
+aside{width:236px;background:var(--sb);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:18px 14px;min-height:0}
+.side-head,.sub{flex-shrink:0}
+.sess-list{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 2px 6px}
 .brand{font-weight:700;font-size:16px;letter-spacing:0;color:var(--text)}
 .sub{font-size:11px;color:var(--muted);margin:4px 0 18px}
 .side-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
@@ -2063,7 +2065,7 @@ button{font-family:inherit;cursor:pointer}
 .s-btn.del:hover{background:rgba(248,113,113,.18);color:#f87171}
 .live-time{margin-left:auto;color:#7f93b8;font-size:11.5px;font-variant-numeric:tabular-nums;flex-shrink:0}
 .sess-empty{font-size:12px;color:#556078;margin-top:8px}
-.side-foot{margin-top:auto;padding-top:12px;border-top:1px solid var(--border)}
+.side-foot{flex-shrink:0;margin-top:auto;padding-top:12px;border-top:1px solid var(--border)}
 .key-pill{font-size:12px;color:#9fb3d9;word-break:break-all}
 .acc-ava{width:22px;height:22px;border-radius:50%;background:#23314d;color:#cbd8f5;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
 .acc-menu{position:fixed;width:210px;background:#131a28;border:1px solid #28344b;border-radius:12px;padding:6px;z-index:90;box-shadow:0 14px 36px rgba(0,0,0,.5)}
@@ -2249,7 +2251,7 @@ html[data-theme="light"] .klist{color:#475467}
   <button class="btn ghost" id="newChat" style="width:100%">＋ 新建会话</button>
   <button class="btn ghost" id="openModelInfo" style="width:100%;margin-top:8px">模型介绍</button>
   <div style="margin-top:14px;font-size:11px;color:var(--muted);padding:0 4px">会话记录</div>
-  <div id="sessList"></div>
+  <div id="sessList" class="sess-list"></div>
   <div class="side-foot">
     <div style="font-size:11px;color:var(--muted);margin-bottom:6px">账户</div>
     <button class="btn ghost sm" id="openKeyModal" style="width:100%;display:flex;align-items:center;justify-content:flex-start;gap:8px;padding:8px 10px">
