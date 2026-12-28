@@ -947,7 +947,7 @@ def formula_structure_violation(question, expr):
     # triangle area (direct forward only; inverse / scaling / parallelogram questions excluded)
     inv_tri = any(k in q for k in ("高是多少", "求对应的高", "它的高", "底是多少", "求这个三角形的高",
                                    "扩大", "等底等高", "平行四边形", "增加"))
-    if ("三角形" in q and "面积是多少" in q and "周长" not in q and "高" in q
+    if ("三角形" in q and "面积" in q and "周长" not in q and "高" in q
             and "底" in q and not inv_tri):
         if not f["has_half"]:
             return "triangle_area_missing_half"
