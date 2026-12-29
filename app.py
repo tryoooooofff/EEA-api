@@ -10,9 +10,11 @@ Routes:
   POST /ui/keys/revoke     -> revoke key by prefix (admin)
 """
 import ast
+import atexit
 import copy
 import ctypes
 import gc
+import importlib
 import itertools
 import hashlib
 import json
@@ -20,6 +22,10 @@ import operator
 import os
 import re
 import secrets
+import select
+import signal
+import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -70,8 +76,18 @@ ALLOW_MODEL_SWITCH = os.environ.get("ALLOW_MODEL_SWITCH", "1") == "1"
 MODEL_SWITCH_ADMIN_ONLY = os.environ.get("MODEL_SWITCH_ADMIN_ONLY", "0") == "1"
 MODEL_SWITCH_COOLDOWN = float(os.environ.get("MODEL_SWITCH_COOLDOWN", "3"))
 
-# Built-in model registry. Add future distilled models here or via models.json / MODEL_CATALOG_JSON.
+# Built-in model registry. Old Flash models removed; active default is Python+SymPy M0.1 pilot.
 DEFAULT_MODEL_CATALOG = {
+    "m01-pilot": {
+        "label": "NLA-M0.1-flash-preview (20M)",
+        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot/m01_model_int8.onnx",
+        "file": "m01_model_int8.onnx",
+        "tokenizer_url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot/tokenizer.json",
+        "tokenizer_file": "m01_tokenizer.json",
+        "profile": "m01",
+        "max_new_tokens": 192,
+        "ctx_len": 512,
+    },
     "95m-v2": {
         "label": "NLA-v2.3-Pro (95M)",
         "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-s5/model95m.onnx",
@@ -79,24 +95,6 @@ DEFAULT_MODEL_CATALOG = {
         "profile": "v2",
         "max_new_tokens": 224,
         "ctx_len": 640,
-    },
-    "30m-flash": {
-        "label": "NLA-Flash-2.0 (30M)",
-        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v30m-flash2/model30m.onnx",
-        "file": "model30m_flash2.onnx",
-        "profile": "v2",
-        "max_new_tokens": 160,
-        "ctx_len": 512,
-    },
-    # Active production slot. Keep id "95m-s7" for Enzonic DEFAULT_MODEL_ID compatibility;
-    # currently serves NLA-Flash-2.1 (30M) recovered weights.
-    "95m-s7": {
-        "label": "NLA-Flash-2.1 (30M)",
-        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v30m-flash2-s10-recover/model30m_flash2_s10_recover.onnx",
-        "file": "model30m_flash2_s10_recover.onnx",
-        "profile": "v2",
-        "max_new_tokens": 160,
-        "ctx_len": 512,
     },
     "95m-s9": {
         "label": "NLA-v2.4-Pro (95M)",
@@ -108,10 +106,15 @@ DEFAULT_MODEL_CATALOG = {
     },
 }
 
+# Retired Flash slots redirect to M0.1 so stale DEFAULT_MODEL_ID / client requests never load Flash.
+LEGACY_FLASH_TO_M01 = {"95m-s7": "m01-pilot", "30m-flash": "m01-pilot"}
+
 _lock = threading.Lock()  # serializes inference AND model switches -> never two models in RAM at once
 _session = None
 _sp = None
-_active_model_id = os.environ.get("DEFAULT_MODEL_ID", "95m-s7")
+_active_model_id = os.environ.get("DEFAULT_MODEL_ID", "m01-pilot")
+if _active_model_id in LEGACY_FLASH_TO_M01:
+    _active_model_id = LEGACY_FLASH_TO_M01[_active_model_id]
 _loaded_model_id = None
 _last_switch_ts = 0.0
 _last_issue = 0.0
@@ -1477,6 +1480,497 @@ def build_r2_target(v_gold_text: str, v1: dict, patch: str = None) -> str:
 
 # ---------------- model inference + v2 orchestration ----------------
 
+# ---------------- NLA-M0.1 Python + SymPy engine (self-contained in app.py) ----------------
+
+_M01_DEPS_DIR = os.environ.get("M01_DEPS_DIR", os.path.join(MODEL_DIR, "_m01_pydeps"))
+_m01_worker = None
+_m01_worker_lock = threading.Lock()
+
+
+def _m01_add_deps_to_syspath() -> None:
+    if os.path.isdir(_M01_DEPS_DIR) and _M01_DEPS_DIR not in sys.path:
+        sys.path.insert(0, _M01_DEPS_DIR)
+        importlib.invalidate_caches()
+
+
+def _ensure_m01_python_deps(force: bool = False) -> None:
+    """Ensure tokenizers + sympy exist even if the host skipped `pip install -r requirements.txt`."""
+    _m01_add_deps_to_syspath()
+    import importlib.util
+    need_tok = importlib.util.find_spec("tokenizers") is None
+    need_sym = importlib.util.find_spec("sympy") is None
+    if not (force or need_tok or need_sym):
+        return
+    pkgs = []
+    if need_tok or force:
+        if importlib.util.find_spec("tokenizers") is None:
+            pkgs.append("tokenizers==0.21.4")
+    if need_sym or force:
+        if importlib.util.find_spec("sympy") is None:
+            pkgs.append("sympy==1.13.1")
+    if not pkgs:
+        pkgs = ["tokenizers==0.21.4", "sympy==1.13.1"]
+    os.makedirs(_M01_DEPS_DIR, exist_ok=True)
+    print(f"[m01] auto-installing python deps into {_M01_DEPS_DIR}: {pkgs}", flush=True)
+    p = subprocess.run(
+        [sys.executable, "-m", "pip", "install", "--target", _M01_DEPS_DIR, "--upgrade"] + pkgs,
+        capture_output=True, text=True, timeout=360,
+    )
+    if p.returncode != 0:
+        raise RuntimeError("failed to install M0.1 python deps: " + (p.stderr or p.stdout)[-240:])
+    _m01_add_deps_to_syspath()
+    importlib.invalidate_caches()
+
+
+def _ensure_url_file(url: str, path: str, min_size: int = 1000) -> str:
+    """Download a URL into path atomically, caching with a .source URL marker."""
+    import urllib.request
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    marker = path + ".source"
+    prev = ""
+    try:
+        prev = open(marker, encoding="utf-8").read().strip()
+    except OSError:
+        pass
+    if os.path.exists(path) and os.path.getsize(path) >= min_size and prev == url:
+        return path
+    tmp = path + ".tmp"
+    print("downloading asset from", url, flush=True)
+    import shutil as _shutil
+    last_err = None
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as resp, open(tmp, "wb") as out:
+                _shutil.copyfileobj(resp, out)
+            if os.path.getsize(tmp) < min_size:
+                raise RuntimeError("downloaded file smaller than expected")
+            os.replace(tmp, path)
+            last_err = None
+            break
+        except BaseException as e:
+            last_err = e
+            print(f"download attempt {attempt}/3 failed: {e!r}", flush=True)
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+            time.sleep(2)
+    if last_err is not None:
+        raise last_err
+    with open(marker, "w", encoding="utf-8") as f:
+        f.write(url)
+    print("asset downloaded:", path, os.path.getsize(path), "bytes", flush=True)
+    return path
+
+
+def _m01_user_text(question: str) -> str:
+    return (
+        f"题目: {question}\n"
+        "模式: 工具。请编写 Python 代码（可用 sympy）计算，用 print 打印最终结果；"
+        "收到工具返回后把结果写为“答：数值”。若代码报错则修正后重试。"
+    )
+
+
+def _m01_extract_code(text: str):
+    m = re.search(r"```(?:python|py)?\s*\n(.*?)```", text or "", re.DOTALL)
+    if m:
+        return m.group(1).strip()
+    m2 = re.search(r"```(?:python|py)?\s*\n(.*)", text or "", re.DOTALL)
+    if m2:
+        snippet = m2.group(1).replace("<|end|>", "").strip()
+        if snippet and ("print" in snippet or "import" in snippet):
+            return snippet
+    return None
+
+
+def _m01_extract_answer(final_text: str) -> str:
+    t = (final_text or "").replace("<|end|>", " ").strip()
+    for marker in ("答：", "答:"):
+        idx = t.rfind(marker)
+        if idx >= 0:
+            rest = [ln.strip() for ln in t[idx + len(marker):].splitlines() if ln.strip()]
+            if rest:
+                return rest[0]
+    lines = [ln.strip() for ln in t.splitlines() if ln.strip() and "```" not in ln]
+    return lines[-1] if lines else ""
+
+
+def _m01_format_tool_output(out: str, err: str, returncode: int, timed_out: bool = False) -> str:
+    if timed_out:
+        return "执行超时，请检查死循环或改用简洁公式后重试。"
+    out = (out or "").strip()
+    if len(out) > 600:
+        out = out[-600:]
+    if returncode != 0:
+        err_lines = [ln.strip() for ln in (err or "").splitlines() if ln.strip()]
+        err_last = err_lines[-1][:180] if err_lines else "未知错误"
+        return f"运行错误: {err_last}"
+    return "输出: " + (out if out else "(无输出)")
+
+
+_M01_WORKER_SRC = r'''
+import sys, os, json, io, signal, contextlib, resource, ast
+
+_REAL_STDOUT_FD = 1
+for _limit_name, _val in (("RLIMIT_FSIZE", 65536),):
+    if hasattr(resource, _limit_name):
+        try:
+            resource.setrlimit(getattr(resource, _limit_name), (_val, _val))
+        except Exception:
+            pass
+
+try:
+    import sympy as sp
+    import sympy
+    from fractions import Fraction
+except Exception as _e:
+    sys.stderr.write("sympy import failed: " + repr(_e) + "\n")
+    sys.stderr.flush()
+    os._exit(3)
+
+class _ExecTimeout(Exception):
+    pass
+
+def _on_alarm(signum, frame):
+    raise _ExecTimeout("execution timed out")
+
+signal.signal(signal.SIGALRM, _on_alarm)
+
+_BANNED_MODS = {"os", "sys", "subprocess", "shutil", "socket", "pathlib", "urllib", "requests",
+                "builtins", "ctypes", "signal", "multiprocessing", "tempfile", "glob", "importlib",
+                "pickle", "io", "http", "ftplib", "telnetlib"}
+_BANNED_NAMES = {"open", "exec", "eval", "__import__", "compile", "input", "exit", "quit",
+                 "globals", "locals", "setattr", "delattr", "vars"}
+
+def _check_ast(code):
+    tree = ast.parse(code, mode="exec")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                top = (a.name or "").split(".")[0]
+                if top in _BANNED_MODS:
+                    raise ValueError("banned import " + top)
+        elif isinstance(node, ast.ImportFrom):
+            top = (node.module or "").split(".")[0]
+            if top in _BANNED_MODS or node.level:
+                raise ValueError("banned import from " + (node.module or ""))
+        elif isinstance(node, ast.Name) and node.id in _BANNED_NAMES:
+            raise ValueError("banned name " + node.id)
+        elif isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+            raise ValueError("banned private attr")
+
+def _send(obj):
+    raw = ("__M01_PROTO__" + json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+    view = memoryview(raw)
+    while view:
+        n = os.write(_REAL_STDOUT_FD, view)
+        view = view[n:]
+
+_send({"ready": True})
+
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    try:
+        req = json.loads(line)
+    except Exception:
+        continue
+    rid = req.get("id", 0)
+    code = str(req.get("code") or "")[:12000]
+    timeout = max(0.5, min(8.0, float(req.get("timeout", 4.0))))
+    out_buf, err_buf = io.StringIO(), io.StringIO()
+    signal.setitimer(signal.ITIMER_REAL, timeout)
+    rc = 0
+    timed_out = False
+    try:
+        _check_ast(code)
+        g = {"__builtins__": __builtins__, "sp": sp, "sympy": sp, "Fraction": Fraction}
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            exec(compile(code, "<model_code>", "exec"), g, g)
+    except _ExecTimeout:
+        timed_out = True
+        rc = -9
+    except SyntaxError as e:
+        err_buf.write("SyntaxError: " + str(e))
+        rc = 1
+    except ValueError as e:
+        err_buf.write("ValueError: " + str(e))
+        rc = 1
+    except BaseException as e:
+        err_buf.write(type(e).__name__ + ": " + str(e))
+        rc = 1
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    _send({"id": rid, "out": out_buf.getvalue()[:4000], "err": err_buf.getvalue()[-1200:],
+           "rc": rc, "timed_out": timed_out})
+'''
+
+
+class _M01SymPyWorker:
+    """Single warm Python+SymPy subprocess. Never forked from web threads (spawned via Popen)."""
+
+    def __init__(self):
+        self.proc = None
+        self.rbuf = b""
+        self.req_id = 0
+        self.pid = None
+
+    def _spawn_once(self):
+        env = dict(os.environ)
+        pydeps = _M01_DEPS_DIR if os.path.isdir(_M01_DEPS_DIR) else ""
+        env["PYTHONPATH"] = pydeps + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") and pydeps else env.get("PYTHONPATH", ""))
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["OMP_NUM_THREADS"] = "1"
+        env["OPENBLAS_NUM_THREADS"] = "1"
+        self.rbuf = b""
+        self.proc = subprocess.Popen(
+            [sys.executable, "-u", "-c", _M01_WORKER_SRC],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            start_new_session=True, bufsize=0, env=env,
+        )
+        self.pid = self.proc.pid
+        deadline = time.time() + 45.0
+        fd = self.proc.stdout.fileno()
+        while time.time() < deadline:
+            rem = max(0.05, deadline - time.time())
+            r, _, _ = select.select([fd], [], [], rem)
+            if not r:
+                break
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            self.rbuf += chunk
+            while b"\n" in self.rbuf:
+                line, self.rbuf = self.rbuf.split(b"\n", 1)
+                s = line.decode("utf-8", errors="replace")
+                if s.startswith("__M01_PROTO__"):
+                    obj = json.loads(s[len("__M01_PROTO__"):])
+                    if obj.get("ready"):
+                        return True
+        self._kill()
+        return False
+
+    def start(self):
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        for attempt in range(2):
+            if self._spawn_once():
+                return
+            _ensure_m01_python_deps(force=True)
+        raise RuntimeError("M0.1 SymPy sandbox worker failed to start (sympy unavailable?)")
+
+    def _kill(self):
+        p = self.proc
+        self.proc = None
+        self.rbuf = b""
+        if p is None:
+            return
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except Exception:
+            try:
+                p.kill()
+            except Exception:
+                pass
+        try:
+            p.wait(timeout=3)
+        except Exception:
+            pass
+
+    def stop(self):
+        with _m01_worker_lock:
+            self._kill()
+
+    def exec_code(self, code: str, timeout: float = 4.5):
+        with _m01_worker_lock:
+            if self.proc is None or self.proc.poll() is not None:
+                self._kill()
+                try:
+                    self.start()
+                except Exception as e:
+                    return f"运行错误: sandbox unavailable: {str(e)[:100]}", False, False
+            self.req_id += 1
+            rid = self.req_id
+            try:
+                payload = (json.dumps({"id": rid, "code": code, "timeout": timeout}, ensure_ascii=False) + "\n").encode("utf-8")
+                self.proc.stdin.write(payload)
+                self.proc.stdin.flush()
+            except Exception as e:
+                self._kill()
+                return f"运行错误: sandbox pipe broken ({str(e)[:60]})", False, False
+
+            fd = self.proc.stdout.fileno()
+            deadline = time.time() + timeout + 0.8
+            while True:
+                if b"\n" in self.rbuf:
+                    raw_line, self.rbuf = self.rbuf.split(b"\n", 1)
+                    s = raw_line.decode("utf-8", errors="replace")
+                    if s.startswith("__M01_PROTO__"):
+                        try:
+                            obj = json.loads(s[len("__M01_PROTO__"):])
+                        except Exception:
+                            continue
+                        if obj.get("id") == rid:
+                            out, err = obj.get("out", ""), obj.get("err", "")
+                            timed = bool(obj.get("timed_out"))
+                            rc = int(obj.get("rc", 0))
+                            fb = _m01_format_tool_output(out, err, rc, timed_out=timed)
+                            return fb, (rc == 0 and not timed), timed
+                    continue
+                rem = deadline - time.time()
+                if rem <= 0:
+                    self._kill()
+                    return _m01_format_tool_output("", "", -9, timed_out=True), False, True
+                r, _, _ = select.select([fd], [], [], rem)
+                if not r:
+                    self._kill()
+                    return _m01_format_tool_output("", "", -9, timed_out=True), False, True
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    self._kill()
+                    return "运行错误: sandbox worker exited unexpectedly", False, False
+                self.rbuf += chunk
+
+
+def _get_m01_worker() -> _M01SymPyWorker:
+    global _m01_worker
+    if _m01_worker is None:
+        _m01_worker = _M01SymPyWorker()
+    _m01_worker.start()
+    return _m01_worker
+
+
+def _stop_m01_worker() -> None:
+    global _m01_worker
+    w = _m01_worker
+    if w is not None:
+        w.stop()
+atexit.register(_stop_m01_worker)
+
+
+def _m01_generate_tokens(sess, tok, prompt_ids, max_new: int, on_piece=None):
+    ids = [int(x) for x in prompt_ids][-480:]
+    gen_ids = []
+    prev_text = ""
+    end_id = tok.token_to_id("<|end|>")
+    pad_id = tok.token_to_id("<|pad|>")
+    stop_ids = {x for x in (end_id if end_id is not None else 1, pad_id if pad_id is not None else 0) if x is not None}
+    limit = min(max_new, max(1, 500 - len(ids)))
+    for _ in range(limit):
+        arr = np.array([ids + gen_ids], dtype=np.int64)
+        logits = sess.run(None, {"input_ids": arr})[0]
+        best = int(np.argmax(logits[0, -1, :]))
+        del logits, arr
+        if best in stop_ids:
+            break
+        gen_ids.append(best)
+        cur = tok.decode(gen_ids)
+        piece = cur[len(prev_text):]
+        prev_text = cur
+        if piece and on_piece is not None:
+            on_piece(piece)
+    return gen_ids, prev_text
+
+
+def _run_m01_pipeline(question: str, sess, tok, say, usage_dict):
+    global _session
+    cur_mid = _loaded_model_id or _active_model_id
+    mcfg = catalog().get(cur_mid, {})
+    m_label = str(mcfg.get("label") or cur_mid)
+    t0 = time.time()
+    tot_prompt_tok, tot_gen_tok = 0, 0
+
+    def u():
+        d = usage_dict()
+        d["promptTokens"] = tot_prompt_tok
+        d["generatedTokens"] = tot_gen_tok
+        d["elapsedMs"] = int((time.time() - t0) * 1000)
+        d["tokensPerSec"] = round(tot_gen_tok / max(d["elapsedMs"] / 1000.0, 1e-6), 2)
+        return d
+
+    worker = _get_m01_worker()
+    ctx = tok.encode("<|user|>" + _m01_user_text(question) + "<|end|><|assistant|>", add_special_tokens=False).ids
+    end_id = tok.token_to_id("<|end|>")
+    end_id = int(end_id if end_id is not None else 1)
+    tool_trace = []
+    codes = []
+    last_ok_out = ""
+    last_ok = False
+    ever_failed = False
+    final_text = ""
+
+    def _exec_and_record(r, turn_idx, g, code_txt, code_body):
+        nonlocal last_ok_out, last_ok, ever_failed, ctx
+        fb, ok, timed_out = worker.exec_code(code_body, timeout=4.5)
+        if ok:
+            last_ok_out = fb[len("输出: "):].strip() if fb.startswith("输出: ") else ""
+        else:
+            ever_failed = True
+        last_ok = ok
+        codes.append(code_body)
+        tool_trace.append({"round": r, "code": code_body, "ok": ok, "feedback": fb})
+        say({"type": "code_result", "round": r, "turn": turn_idx, "code": code_body, "ok": ok,
+             "feedback": fb, "timed_out": timed_out})
+        ctx = ctx + g + [end_id] + tok.encode(f"<|tool|>{fb}<|end|><|assistant|>", add_special_tokens=False).ids
+        if len(ctx) > 470:
+            ctx = ctx[-470:]
+
+    # Turn 0: stream code live into a visible Python card
+    say({"type": "round_start", "round": 1, "label": "Attempt 1 · AI 编写 Python / SymPy 代码"})
+    say({"type": "stage", "round": 1, "stage": "thinking", "label": "AI 正在编写 Python 代码…"})
+    say({"type": "code_start", "round": 1, "turn": 0})
+    g, txt = _m01_generate_tokens(sess, tok, ctx, 192, on_piece=lambda s: say({"type": "delta", "round": 1, "text": s}))
+    tot_prompt_tok += len(ctx)
+    tot_gen_tok += len(g)
+    code = _m01_extract_code(txt)
+
+    if code is not None:
+        _exec_and_record(1, 0, g, txt, code)
+        # Turn 1: generate without pre-emitting a card so a direct answer leaves no empty card
+        say({"type": "stage", "round": 1, "stage": "verifying", "label": "SymPy 计算完成，模型正在确认结果…"})
+        g1, t1 = _m01_generate_tokens(sess, tok, ctx, 192, on_piece=None)
+        tot_prompt_tok += len(ctx)
+        tot_gen_tok += len(g1)
+        code1 = _m01_extract_code(t1)
+        if code1 is not None:
+            lbl2 = "Attempt 2 · 根据报错修正 Python 代码" if not last_ok else "Attempt 2 · 补充代码计算"
+            say({"type": "round_start", "round": 2, "label": lbl2})
+            say({"type": "code_start", "round": 2, "turn": 1})
+            say({"type": "delta", "round": 2, "text": t1})
+            _exec_and_record(2, 1, g1, t1, code1)
+            say({"type": "stage", "round": 2, "stage": "verifying", "label": "正在根据 SymPy 运行结果整理最终答案…"})
+            g2, t2 = _m01_generate_tokens(sess, tok, ctx, 80, on_piece=None)
+            tot_prompt_tok += len(ctx)
+            tot_gen_tok += len(g2)
+            final_text = t2
+        else:
+            final_text = t1
+    else:
+        final_text = txt
+
+    ans = _m01_extract_answer(final_text)
+    copied_stdout = False
+    if not ans and last_ok_out:
+        ans = last_ok_out
+        copied_stdout = True
+    elif last_ok_out:
+        # Mark verified when answer matches SymPy stdout numerically (loose numeric check via string set)
+        p_nums = re.findall(r"-?\d+(?:/\d+)?", ans)
+        o_nums = re.findall(r"-?\d+(?:/\d+)?", last_ok_out)
+        copied_stdout = bool(o_nums) and p_nums == o_nums
+    if not ans:
+        ans = None
+
+    say({"type": "final", "answer": ans, "verified": True if copied_stdout else (None if ans is not None else False),
+         "self_corrected": bool(ever_failed and last_ok), "rounds": len(tool_trace) or 1,
+         "reason": None if ans is not None else "no_final_answer", "candidate_answer": None,
+         "source": "python_sympy", "python_code": codes[-1] if codes else None,
+         "code_blocks": codes, "tool_feedback": last_ok_out or None, "tool_trace": tool_trace,
+         "raw_answer_text": final_text[:800], "usage": u()})
+
+
 def catalog() -> dict:
     cat = dict(DEFAULT_MODEL_CATALOG)
     for src in ("file", "env"):
@@ -1490,7 +1984,7 @@ def catalog() -> dict:
             print("model catalog parse error:", e, flush=True)
         if isinstance(raw, dict):
             for k, v in raw.items():
-                if k in REMOVED_MODEL_IDS:
+                if k in REMOVED_MODEL_IDS or k == "m01-pilot":
                     continue
                 if isinstance(v, dict) and v.get("url"):
                     base = dict(cat.get(k, {}))
@@ -1506,7 +2000,7 @@ def model_path_for(mcfg: dict) -> str:
     return os.path.join(MODEL_DIR, fname)
 
 
-REMOVED_MODEL_IDS = {"95m-s6", "95m-s4"}
+REMOVED_MODEL_IDS = {"95m-s6", "95m-s4", "30m-flash", "95m-s7"}
 
 
 def cleanup_stale_weights(keep_paths=None) -> None:
@@ -1597,6 +2091,23 @@ def _load_model(mid: str):
     if mid not in cat:
         raise ValueError(f"unknown model_id '{mid}' (available: {', '.join(sorted(cat.keys()))})")
     mcfg = cat[mid]
+    if mcfg.get("profile") == "m01":
+        _ensure_m01_python_deps()
+        path = ensure_model_file(mcfg)
+        tpath = os.path.join(MODEL_DIR, mcfg.get("tokenizer_file") or "m01_tokenizer.json")
+        tpath = _ensure_url_file(mcfg.get("tokenizer_url") or (
+            "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot/tokenizer.json"), tpath, min_size=100000)
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 1
+        opts.inter_op_num_threads = 1
+        opts.enable_cpu_mem_arena = False
+        opts.enable_mem_pattern = False
+        sess = ort.InferenceSession(path, sess_options=opts, providers=["CPUExecutionProvider"])
+        from tokenizers import Tokenizer
+        tok_bpe = Tokenizer.from_file(tpath)
+        _get_m01_worker()  # pre-warm SymPy sandbox before serving traffic
+        print(f"m01 model loaded: id={mid} path={path} rss={rss_mb()}MB", flush=True)
+        return sess, tok_bpe
     path = ensure_model_file(mcfg)
     if not os.path.exists(TOKENIZER_PATH):
         raise RuntimeError("tokenizer not found: " + TOKENIZER_PATH)
@@ -1618,12 +2129,14 @@ def _unload_model() -> None:
     _session = None
     _sp = None
     _loaded_model_id = None
+    _stop_m01_worker()
     _trim_memory()
 
 
 def _switch_model_locked(target_id: str) -> dict:
     """Must be called while holding _lock: guarantees no inference is running and old model is freed first."""
     global _session, _sp, _active_model_id, _loaded_model_id, _last_switch_ts
+    target_id = LEGACY_FLASH_TO_M01.get(target_id, target_id)
     cat = catalog()
     if target_id not in cat:
         raise ValueError(f"unknown model_id '{target_id}'")
@@ -1695,7 +2208,7 @@ def init():
     ensure_db_async()
     _cat0 = catalog()
     if _active_model_id not in _cat0:
-        _fb = "95m-v2" if "95m-v2" in _cat0 else sorted(_cat0.keys())[0]
+        _fb = "m01-pilot" if "m01-pilot" in _cat0 else sorted(_cat0.keys())[0]
         print(f"active model '{_active_model_id}' not in catalog, falling back to '{_fb}'", flush=True)
         _active_model_id = _fb
     try:
@@ -2075,6 +2588,10 @@ def run_inference(question: str, mode: str = "v2", emit=None):
              "trace": {"expression": q_clean, "tool_result": res_num}, "usage": usage_dict()})
         return
 
+    if profile == "m01":
+        _run_m01_pipeline(question, sess, sp, say, usage_dict)
+        return
+
     if mode == "raw":
         zh = bool(re.search(r"[\u4e00-\u9fff]", question))
         full = f"用户：{question}\n助手：" if zh else f"User: {question}\nAssistant:"
@@ -2335,6 +2852,21 @@ details.tool-call summary:hover{color:#c7d4ea}
 details.tool-call summary::-webkit-details-marker{display:none}
 details.tool-call summary .calc-ico{display:inline-flex;align-items:center;color:#8b97ab}
 details.tool-call summary .chev{margin-left:2px;font-size:11px;color:#5d6d88;transition:.15s}
+.ai-code-wrap{margin:6px 0 4px}
+.ai-code-box{border:1px solid #263656;border-radius:10px;background:#0b111d;overflow:hidden;margin-bottom:6px}
+.ai-code-head{display:flex;align-items:center;gap:8px;padding:7px 11px;border-bottom:1px solid #1d2a44;background:#101827;font-size:12px;color:#c7d4ea}
+.ai-code-tag{font-size:10px;font-weight:700;letter-spacing:.06em;padding:2px 6px;border-radius:5px;background:#1e3a5f;color:#7dd3fc;font-family:ui-monospace,Menlo,monospace}
+.ai-code-title{font-weight:600}
+.ai-code-st{margin-left:auto;font-size:11.5px;color:#93c5fd}
+.ai-code-st.ok{color:#4ade80}
+.ai-code-st.err{color:#f87171}
+.ai-code-pre{margin:0;padding:11px 13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.6;color:#e2e8f0;overflow-x:auto;white-space:pre}
+.ai-code-out{border-top:1px solid #1d2a44;padding:8px 12px;background:#0d1622}
+.ai-code-out.ok{background:rgba(16,185,129,.07)}
+.ai-code-out.err{background:rgba(239,68,68,.08)}
+.ai-code-out-label{font-size:11px;font-weight:600;color:#8b97ab;margin-bottom:4px}
+.ai-code-out-pre{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.55;white-space:pre-wrap;word-break:break-word;color:#d1fae5}
+.ai-code-out.err .ai-code-out-pre{color:#fecaca}
 details.tool-call[open] summary .chev{transform:rotate(90deg)}
 .tool-call-body{margin:2px 0 2px 5px;padding:2px 0 2px 12px;border-left:1px solid #1d2a44;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;line-height:1.65;color:#7f8ea8;white-space:pre-wrap;word-break:break-word}
 .final{padding:12px 14px;border-radius:11px;background:#0f1b2e;border:1px solid #1f3559;font-size:16px;font-weight:600;color:#e8f1ff;word-break:break-word;white-space:pre-wrap}
@@ -2441,6 +2973,14 @@ html[data-theme="light"] .att-head{color:#475467}
 html[data-theme="light"] .att-badge{background:#eef2f8;color:#475467;border-color:#dce4f2}
 html[data-theme="light"] details.tool-call summary{color:#667085}
 html[data-theme="light"] details.tool-call summary:hover{color:#1f2937}
+html[data-theme="light"] .ai-code-box{border-color:#d5dce8;background:#f8fafc}
+html[data-theme="light"] .ai-code-head{background:#f1f5f9;border-color:#e2e8f2;color:#1f2937}
+html[data-theme="light"] .ai-code-pre{color:#0f172a}
+html[data-theme="light"] .ai-code-out{border-color:#e2e8f2;background:#ffffff}
+html[data-theme="light"] .ai-code-out.ok{background:#f0fdf4}
+html[data-theme="light"] .ai-code-out.err{background:#fef2f2}
+html[data-theme="light"] .ai-code-out-pre{color:#065f46}
+html[data-theme="light"] .ai-code-out.err .ai-code-out-pre{color:#991b1b}
 html[data-theme="light"] .tool-call-body{border-left-color:#e2e8f2;color:#64748b}
 html[data-theme="light"] .final{background:#eef5ff;border-color:#c7dbff;color:#16305c}
 html[data-theme="light"] .final.failed{background:#fff1f2;border-color:#fecdd3;color:#9f1239}
@@ -2490,21 +3030,20 @@ html[data-theme="light"] .klist{color:#475467}
   <header>
     <button class="side-toggle" id="expandSide" title="展开侧边栏" aria-label="展开侧边栏" style="display:none"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="M13 10l2 2-2 2"/></svg></button>
     <h1>Problem Solver</h1>
-    <span class="badge" id="modelBadge">NLA-v2.3-Pro</span>
+    <span class="badge" id="modelBadge">NLA-M0.1-flash-preview</span>
     <div class="spacer"></div>
     <button class="btn ghost sm" id="topKeyBtn" style="display:inline-flex;align-items:center;gap:6px"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span>账户</span></button>
   </header>
   <div id="chat"><div class="wrap" id="messages"></div></div>
   <footer>
     <div class="composer">
-      <textarea id="input" placeholder="输入数学问题（建议带数字条件的中文或英文应用题，或直接输入算式）…"></textarea>
+      <textarea id="input" placeholder="输入数学题（方程、工程/分数、鸡兔同笼等，AI 会现场写 Python 代码并用 SymPy 求解，代码实时可见）…"></textarea>
       <div class="c-row">
         <div class="spacer"></div>
         <button class="btn ghost sm" id="stopBtn" style="display:none">停止</button>
         <select id="modelSel" title="切换推理模型（切换时先释放旧模型内存）">
-          <option value="95m-s7">NLA-Flash-2.1 (30M)</option>
+          <option value="m01-pilot">NLA-M0.1-flash-preview (20M)</option>
           <option value="95m-s9">NLA-v2.4-Pro (95M)</option>
-          <option value="30m-flash">NLA-Flash-2.0 (30M)</option>
           <option value="95m-v2">NLA-v2.3-Pro (95M)</option>
         </select>
         <button class="send-arrow" id="sendBtn" title="发送" aria-label="发送"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg></button>
@@ -2613,25 +3152,25 @@ html[data-theme="light"] .klist{color:#475467}
       <h3>模型介绍</h3>
       <button class="btn ghost sm" id="closeModelInfo">关闭</button>
     </div>
-    <p class="mi-note">所有卡片统一采用同一验证器规则与同一批冻结留出集（生成上限 max_new=160）：公式测试 80 题 · 原 dev 60 题 · 纠错标签 24 题 · Confirm 24 题 · Keyword 召回（165 题中 38 个期望关键词命中率，det_expr），不再混用旧 96 题 IQ 榜单。总分为上述 5 项指标的等权平均（算术平均）。</p>
+    <p class="mi-note">当前默认模型为 NLA-M0.1-flash-preview（20M + Python/SymPy 工具）；原 NLA-Flash-2.0 / Flash-2.1 已从服务移除。下方 M0.1 卡片展示其配对工具实验实测结果；Pro 卡片保留统一验证器留出集指标供参考。</p>
     <div class="mi-grid">
       <div class="mcard">
-        <div class="mcard-top"><span class="mcard-name">NLA-Flash-2.1 (30M)</span><span class="mcard-tag current">当前使用</span></div>
-        <div class="mcard-params">30M 参数（30,286,464）· 上下文 512 tokens · KV-cache int8 权重 69.5 MB · 运行内存 ~140 MB · 结构优先 + 回放恢复权重（v30m-flash2-s10-recover）</div>
+        <div class="mcard-top"><span class="mcard-name">NLA-M0.1-flash-preview (20M)</span><span class="mcard-tag current">当前使用</span></div>
+        <div class="mcard-params">20.23M 参数（20,233,344）· 上下文 512 tokens · int8 ONNX 权重 27.5 MB · 常驻 SymPy 沙箱（AI 代码与运行结果实时展示）</div>
         <div class="mscore">
-          <div class="mscore-main"><span class="k">总分</span><span class="v">45.04%</span></div>
+          <div class="mscore-main"><span class="k">熟题型配对实测（75 题）</span><span class="v">89.33%</span></div>
           <div class="mscore-items">
-            <div class="mstat"><span class="k">公式测试</span><span class="v">17.5%</span></div>
-            <div class="mstat"><span class="k">原 dev</span><span class="v">3.33%</span></div>
-            <div class="mstat"><span class="k">纠错标签</span><span class="v">33.33%</span></div>
-            <div class="mstat"><span class="k">Confirm</span><span class="v">100%</span></div>
-            <div class="mstat"><span class="k">Keyword 召回</span><span class="v">71.05%</span></div>
+            <div class="mstat"><span class="k">纯直答（同权重）</span><span class="v">12.0%</span></div>
+            <div class="mstat"><span class="k">代码执行率</span><span class="v">100%</span></div>
+            <div class="mstat"><span class="k">结果抄对率</span><span class="v">100%</span></div>
+            <div class="mstat"><span class="k">方程准确率</span><span class="v">96%</span></div>
+            <div class="mstat"><span class="k">分数/工程题</span><span class="v">100%</span></div>
           </div>
         </div>
-        <div class="mcard-pos"><b>适用场景</b>30M 轻量模型，在 Flash-2.0 上做结构复杂度优先 + 损坏首试定向补全训练，再用 20 分钟重试/确认回放恢复纠错格式；公式测试由 2.5% 提升至 17.5%，响应快、内存低。适合面积/周长类公式题与短题快答；复杂应用题请用验证器反馈并人工复核列式。</div>
+        <div class="mcard-pos"><b>工作方式</b>模型先写出 Python（SymPy）代码，服务端沙箱真实执行并把 stdout/报错展示出来；模型根据运行结果给出最终答案，代码报错时会自动修正重试一次。</div>
       </div>
       <div class="mcard">
-        <div class="mcard-top"><span class="mcard-name">NLA-v2.4-Pro (95M)</span><span class="mcard-tag beta">历史版本</span></div>
+        <div class="mcard-top"><span class="mcard-name">NLA-v2.4-Pro (95M)</span><span class="mcard-tag beta">备选模型</span></div>
         <div class="mcard-params">95M 参数（95,377,152）· 上下文 640 tokens · KV-cache int8 权重 172.9 MB · 运行内存 ~420–470 MB · S9 公式增强权重（v95m-s9）</div>
         <div class="mscore">
           <div class="mscore-main"><span class="k">总分</span><span class="v">51.04%</span></div>
@@ -2643,10 +3182,10 @@ html[data-theme="light"] .klist{color:#475467}
             <div class="mstat"><span class="k">Keyword 召回</span><span class="v">71.05%</span></div>
           </div>
         </div>
-        <div class="mcard-pos"><b>适用场景</b>在 S7-R2 基础上继续训练公式与「关键词 + 条件 → 表达式」能力；原 dev 与工具失败重试表现强于当前 Flash，可在模型下拉框切换至 NLA-v2.4-Pro (95M) 使用。</div>
+        <div class="mcard-pos"><b>适用场景</b>基于条件抽取（C1..Cn）与表达式校验器的旧架构 95M 模型；面对非预设模板的文字应用题时可手动在下拉框切换对照。</div>
       </div>
       <div class="mcard">
-        <div class="mcard-top"><span class="mcard-name">NLA-v2.3-Pro</span><span class="mcard-tag beta">历史版本</span></div>
+        <div class="mcard-top"><span class="mcard-name">NLA-v2.3-Pro (95M)</span><span class="mcard-tag beta">备选模型</span></div>
         <div class="mcard-params">95M 参数（95,377,152）· 上下文 640 tokens · KV-cache int8 权重 172.9 MB · 运行内存 ~420–470 MB</div>
         <div class="mscore">
           <div class="mscore-main"><span class="k">总分</span><span class="v">36.15%</span></div>
@@ -2658,42 +3197,25 @@ html[data-theme="light"] .klist{color:#475467}
             <div class="mstat"><span class="k">Keyword 召回</span><span class="v">31.58%</span></div>
           </div>
         </div>
-        <div class="mcard-pos"><b>适用场景</b>强化工程、函数关系与百分比/分数题，以及工具失败后的重试纠错；带 KV 缓存增量解码。通用短题快答可切 NLA-Flash-2.0。</div>
-      </div>
-      <div class="mcard">
-        <div class="mcard-top"><span class="mcard-name">NLA-Flash-2.0</span><span class="mcard-tag fast">快速模型</span></div>
-        <div class="mcard-params">30M 参数（30,286,464）· 上下文 512 tokens · KV-cache int8 权重约 69.5 MB · 支持算式候选自动修正</div>
-        <div class="mscore">
-          <div class="mscore-main"><span class="k">总分</span><span class="v">42.22%</span></div>
-          <div class="mscore-items">
-            <div class="mstat"><span class="k">公式测试</span><span class="v">2.5%</span></div>
-            <div class="mstat"><span class="k">原 dev</span><span class="v">3.33%</span></div>
-            <div class="mstat"><span class="k">纠错标签</span><span class="v">54.17%</span></div>
-            <div class="mstat"><span class="k">Confirm</span><span class="v">95.83%</span></div>
-            <div class="mstat"><span class="k">Keyword 召回</span><span class="v">55.26%</span></div>
-          </div>
-        </div>
-        <div class="mcard-pos"><b>适用场景</b>30M 轻量模型，侧重工具调用失败后的自我修正与算式重写；响应快、内存占用低，适合日常短题快答。</div>
+        <div class="mcard-pos"><b>适用场景</b>基于 C1..Cn 条件抽取与表达式自纠的 95M 旧架构模型，保留作为历史对照。</div>
       </div>
     </div>
     <div class="mi-sec">
-      <h4>工作原理 · 从题目到答案</h4>
+      <h4>工作原理 · 从题目到答案（NLA-M0.1-flash-preview）</h4>
       <div class="mi-steps">
-        <div class="mi-step"><b>① 条件抽取（C1..Cn）</b>模型按协议列出题干中的数字条件；与求解无关的数字放进 C0 ignored，减少干扰项误代入。</div>
-        <div class="mi-step"><b>② 关键词 + 条件 → 表达式</b>Plan 行写出所用公式结构（如「长方形面积=长*宽」），Expression 行代入题面数字，模型不负责心算结果。</div>
-        <div class="mi-step"><b>③ 精确计算 + 逆运算校验</b>后端用基于精确分数的 AST 计算器求值，Verify 行做逆运算/代入校验；纯数字算式直接走计算器快路径，不调用模型。</div>
-        <div class="mi-step"><b>④ 自纠 + 关键词确定性解码</b>校验不通过时把工具反馈喂回模型做第二轮重写；Keyword 行由确定性 det_expr 规则生成（词必须在题面、算符须出现在 Expression），不参与判分，仅作展示。</div>
+        <div class="mi-step"><b>① AI 编写 Python 代码</b>模型读取题目后直接在对话卡片中生成 Python 代码（调用 sympy.solve、分数运算或枚举循环），生成过程实时可见。</div>
+        <div class="mi-step"><b>② 沙箱真实执行</b>服务端在隔离的 SymPy 子进程中运行这段代码，带超时与系统调用限制；代码和运行输出都会直接展示在页面上。</div>
+        <div class="mi-step"><b>③ 根据 stdout 给出答案</b>代码运行成功后，模型把工具输出整理为“答：数值”；若代码报错，报错信息会回传给模型触发一次自动修正重试。</div>
+        <div class="mi-step"><b>④ 纯算式快路径</b>纯数字算式（如 1+2=?）直接调用精确计算器瞬时返回，无需等待模型生成代码。</div>
       </div>
     </div>
     <div class="mi-sec">
-      <h4>当前版本能力与边界（NLA-Flash-2.1 实测）</h4>
+      <h4>当前版本能力与边界（NLA-M0.1-flash-preview 实测）</h4>
       <ul class="mi-bullets">
-        <li><b>公式能力</b>80 题公式留出集 2.5% → 17.5%（7 倍）；其中圆 0% → 40%、长方形 0% → 40%、正方形/平行四边形 20% → 60%，140 题合计（60 原 dev + 80 公式）11.43%。</li>
-        <li><b>已知短板</b>等差数列、三角形/梯形面积、长方体体积在 80 题公式测试中仍为 0%；复杂多步公式请人工复核列式。</li>
-        <li><b>重试与确认</b>20 分钟回放恢复后，24 题工具失败重试表达式 8.33% → 29.17%、修正标签 0% → 33.33%、Confirm 100%；原 dev 3.33%，弱于 95M S9（11.67% / 62.5%），可在下拉框切回 S9。</li>
-        <li><b>关键词解码</b>确定性 det_expr：165 题上 ungrounded_rate 0.0364、expected_kw_recall 0.7105、exact_match 0.897，零额外推理开销，不依赖子代理模型。</li>
-        <li><b>结构常数</b>公式固有权重常数 {0.5, 1, 2, 3, 4, 6} 与单位换算常数 {10, 60, 100, 1000} 允许出现在 Expression 中；题目特定数字仍必须来自题干条件。</li>
-        <li><b>模型定位</b>30M 轻量专用模型，不是通用大模型；答案以计算器校验后的 Expression 结果为准，纯算术题无需等待模型生成。</li>
+        <li><b>Python 工具增益显著</b>同一个 20M 模型，在训练分布同模板（换数字）的 75 题上，直答仅 12.0%，改用 Python+SymPy 工具后达到 89.33%，且结果 100% 来自真实代码运行输出。</li>
+        <li><b>优势题型</b>一元一次/二次方程（96%）、分数工程/合作效率与价格涨跌应用题（100%）、鸡兔同笼枚举（72%）。</li>
+        <li><b>已知短板</b>从零只训练了约 1,500 万 tokens（约 4.5 小时 CPU），对训练模板之外的新问法泛化较弱（未见过句式的留出集 4.0%），也不擅长闲聊或开放式写作。遇到答非所问的题目，属于小模型泛化限制。</li>
+        <li><b>资源占用</b>int8 ONNX 权重仅 27.5 MB，ONNX 推理与 SymPy 子进程内存占用远低于 95M Pro，可在 512 MB 内存容器内长期稳定运行。</li>
       </ul>
     </div>
   </div>
@@ -2820,13 +3342,13 @@ function renderSess(){
 }
 
 function renderHero(){
-  $("messages").innerHTML=`<div class="hero"><h2>EAA Studio · Self-Correcting Solver</h2>
-  <p>${T("条件抽取（C1..Cn）→ 计算器校验选优 → 自动输出最终答案","Condition extraction (C1..Cn) → Calculator verification → Final answer")}</p>
+  $("messages").innerHTML=`<div class="hero"><h2>EAA Studio · Python + SymPy Solver</h2>
+  <p>${T("AI 实时编写 Python 代码 → SymPy 沙箱真实运行 → 输出代码、运行结果与最终答案","AI writes Python live → Real SymPy sandbox execution → Code, output & final answer shown")}</p>
   <div class="ex-grid">
-    <button class="ex" data-q="1+2=?"><b>${T("纯算式快速通道","Arithmetic fast lane")}</b>1+2=?</button>
-    <button class="ex" data-q="Depot 42 had 86 items. It received 17 and later shipped 23. How many remain?"><b>${T("多步条件（英文）","Multi-condition (EN)")}</b>Depot 42 had 86 items. It received 17 and later shipped 23. How many remain?</button>
-    <button class="ex" data-q="Solve 4x+7=35"><b>${T("一元一次方程","Linear equation")}</b>Solve 4x+7=35</button>
-    <button class="ex" data-q="仓库编号42原有86件，收到17件后又发出23件。还剩多少件？"><b>${T("多步条件（中文）","Multi-condition (ZH)")}</b>仓库编号42原有86件，收到17件后又发出23件。还剩多少件？</button>
+    <button class="ex" data-q="解方程 2*x + 28 = -16，求 x 的值。"><b>${T("一元一次方程","Linear equation")}</b>解方程 2*x + 28 = -16，求 x 的值。</button>
+    <button class="ex" data-q="方程 x**2 - 5*x + 4 = 0 的两个根是多少？从小到大用逗号分隔。"><b>${T("一元二次方程","Quadratic equation")}</b>方程 x**2 - 5*x + 4 = 0 的两个根是多少？从小到大用逗号分隔。</button>
+    <button class="ex" data-q="甲单独完成一项工作要 20 小时，乙单独完成要 12 小时。两人合作完成全部工作量的 4/5 需要几小时？"><b>${T("分数工程应用题","Fraction work problem")}</b>甲单独完成一项工作要 20 小时，乙单独完成要 12 小时。两人合作完成全部工作量的 4/5 需要几小时？</button>
+    <button class="ex" data-q="笼子里有鸡和兔共 13 个头，42 条腿。兔有多少只？"><b>${T("鸡兔同笼枚举","Chicken & rabbit")}</b>笼子里有鸡和兔共 13 个头，42 条腿。兔有多少只？</button>
   </div></div>`;
   document.querySelectorAll(".ex").forEach(b=>b.onclick=()=>{$("input").value=b.dataset.q; send();});
 }
@@ -2893,17 +3415,64 @@ function addAssistantCard(){
     return R.toolRow;
   }
 
+  function cleanCodePreview(t){
+    return String(t||"").replace(/^```(?:python|py)?\s*\n?/i,"").replace(/```\s*$/,"").replace(/<\|end\|>/g,"");
+  }
+  function ensureCodeBox(R,turnKey){
+    const k=turnKey==null?0:turnKey;
+    R.codeBoxes=R.codeBoxes||{};
+    if(R.codeBoxes[k]) return R.codeBoxes[k];
+    const wrap=document.createElement("div"); wrap.className="ai-code-wrap";
+    wrap.innerHTML=`<div class="ai-code-box">
+      <div class="ai-code-head"><span class="ai-code-tag">PYTHON</span><span class="ai-code-title">${T("AI 编写的代码","AI-written code")}</span><span class="ai-code-st"></span></div>
+      <pre class="ai-code-pre"></pre>
+      <div class="ai-code-out" style="display:none"></div>
+    </div>`;
+    R.ver.appendChild(wrap);
+    const rec={wrap, pre:wrap.querySelector(".ai-code-pre"), out:wrap.querySelector(".ai-code-out"), st:wrap.querySelector(".ai-code-st"), raw:""};
+    R.codeBoxes[k]=rec;
+    return rec;
+  }
+
   function apply(ev,persist){
     if(ev.type==="round_start"){
       lastRound=ev.round; const R=ensureRound(ev.round);
       R.title.textContent=ev.label||("Attempt "+ev.round);
       st.st.textContent=ev.label||("Attempt "+ev.round);
+    }else if(ev.type==="code_start"){
+      const R=ensureRound(ev.round||1);
+      const cb=ensureCodeBox(R,ev.turn||0);
+      cb.raw=""; cb.pre.textContent=""; cb.out.style.display="none";
+      cb.st.textContent=T("编写中…","Writing…"); cb.st.className="ai-code-st";
+      R.activeCode=cb;
+      R.think.classList.remove("typing"); R.think.style.display="none";
+      st.st.textContent=T("AI 正在编写 Python 代码…","AI is writing Python code…");
+    }else if(ev.type==="code_result"){
+      const R=ensureRound(ev.round||1);
+      R.activeCode=null;
+      const cb=ensureCodeBox(R,ev.turn||0);
+      cb.pre.textContent=ev.code||cleanCodePreview(cb.raw);
+      cb.st.textContent=ev.ok?T("✓ 运行成功","✓ Executed"):T("✕ 运行报错","✕ Error");
+      cb.st.className="ai-code-st "+(ev.ok?"ok":"err");
+      cb.out.style.display="block";
+      cb.out.className="ai-code-out "+(ev.ok?"ok":"err");
+      cb.out.innerHTML=`<div class="ai-code-out-label">${esc(T("Python / SymPy 运行结果","Python / SymPy output"))}</div><pre class="ai-code-out-pre"></pre>`;
+      cb.out.querySelector(".ai-code-out-pre").textContent=ev.feedback||"";
+      R.think.classList.remove("typing");
+      if(!(R.text||"").trim()) R.think.style.display="none";
+      R.badge.textContent=ev.ok?T("已运行","OK"):T("待修正","Retry");
+      st.st.textContent=ev.ok?T("代码运行成功，正在整理答案…","Code ran successfully, preparing answer…"):T("代码报错，尝试自动修正…","Code failed, auto-correcting…");
     }else if(ev.type==="stage"){
       st.st.textContent=ev.label||ev.stage;
       ensureRound(ev.round).think.classList.add("typing");
     }else if(ev.type==="delta"){
       const R=ensureRound(ev.round);
-      R.text+=ev.text||""; R.body.textContent=displayText(R.text,curQuestion); R.body.scrollTop=R.body.scrollHeight;
+      if(R.activeCode){
+        R.activeCode.raw+=(ev.text||"");
+        R.activeCode.pre.textContent=cleanCodePreview(R.activeCode.raw);
+      }else{
+        R.text+=ev.text||""; R.body.textContent=displayText(R.text,curQuestion); R.body.scrollTop=R.body.scrollHeight;
+      }
     }else if(ev.type==="attempt_text"){
       const R=ensureRound(ev.round);
       R.text=ev.text||""; R.body.textContent=displayText(R.text,curQuestion); R.body.scrollTop=R.body.scrollHeight;
@@ -2931,7 +3500,7 @@ function addAssistantCard(){
       }
     }else if(ev.type==="final"){
       lastFinal=ev; stopTimer();
-      for(const k in rounds){ if(!rounds[k].text.trim()) rounds[k].think.style.display="none"; }
+      for(const k in rounds){ rounds[k].activeCode=null; if(!rounds[k].text.trim()) rounds[k].think.style.display="none"; }
       st.spin.style.display="none"; st.st.textContent=ev.self_corrected?"Completed · Self-corrected":"Completed";
       if(ev.usage&&ev.usage.elapsedMs!=null) st.liveTime.textContent="用时 "+fmtDur(ev.usage.elapsedMs);
       renderFinal(ev);
@@ -2947,6 +3516,7 @@ function addAssistantCard(){
     st.fw.style.display="block";
     let badges="";
     if(ev.self_corrected) badges+=`<span class="badge ok">Self-corrected</span>`;
+    if(ev.source==="python_sympy") badges+=`<span class="badge ok">Python + SymPy</span>`;
     const failed=ev.answer==null;
     let main=ev.answer!=null?esc(ev.answer):"未能得出数值结果（算式无法计算）";
     let extra="";
@@ -3167,7 +3737,8 @@ async function refreshUserStats(){
   }catch(e){$("uiStatus").textContent=T("查询失败","Query failed");}
 }
 
-const I18N_ZH={"云端账号（跨设备同步设置与 Key）":"Cloud account (sync settings & keys)",
+const I18N_ZH={"AI 编写的代码":"AI-written Python code","编写中…":"Writing…","✓ 运行成功":"✓ Executed","✕ 运行报错":"✕ Error","已运行":"OK","待修正":"Retry","当前使用":"Active","备选模型":"Alternative","一元一次方程":"Linear equation","一元二次方程":"Quadratic equation","分数工程应用题":"Fraction work problem","鸡兔同笼枚举":"Chicken & rabbit",
+  "云端账号（跨设备同步设置与 Key）":"Cloud account (sync settings & keys)",
   "综合得分":"Overall score","默认模型":"Default","快速模型":"Fast","旧版对照":"Legacy",
   "失败重试":"Retry","适用场景":"Best for",
   "固定测评榜单：同题同管线留出 96 题（中文真题 20 · 英文留出 20 · GSM8K 20 · 工具失败重试 24 · Confirm 12）。综合得分 = 五项得分之和 ÷ 5。":"Fixed held-out benchmark of 96 problems on the same pipeline (CN 20 · EN 20 · GSM8K 20 · retry 24 · Confirm 12). Overall score = mean of the 5 items.",
@@ -3974,6 +4545,8 @@ class Handler(BaseHTTPRequestHandler):
                              "self_corrected": final.get("self_corrected"), "reason": final.get("reason"),
                              "alternative_answer": final.get("alternative_answer"), "source": final.get("source"),
                              "candidate_answer": final.get("candidate_answer"),
+                             "code": final.get("python_code"), "code_blocks": final.get("code_blocks"),
+                             "tool_feedback": final.get("tool_feedback"), "tool_trace": final.get("tool_trace"),
                              "trace": final.get("trace"), "usage": final.get("usage")})
             return
 

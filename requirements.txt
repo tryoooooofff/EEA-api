@@ -2,3 +2,5 @@ onnxruntime
 sentencepiece
 numpy
 PyMySQL
+tokenizers==0.21.4
+sympy==1.13.1
