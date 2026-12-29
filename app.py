@@ -1584,6 +1584,29 @@ def _m01_extract_code(text: str):
     return None
 
 
+_M01_NUM_TOKEN = r"-?\d+(?:\.\d+)?(?:/-?\d+)?"
+_M01_NUM_ANS_RE = re.compile(rf"^\s*{_M01_NUM_TOKEN}(?:\s*[,，]\s*{_M01_NUM_TOKEN})*\s*\.?\s*$")
+
+
+def _m01_valid_numeric_answer(ans) -> bool:
+    if not ans or not isinstance(ans, str):
+        return False
+    s = ans.strip().replace("，", ",")
+    if len(s) > 60 or not _M01_NUM_ANS_RE.match(s):
+        return False
+    try:
+        for part in s.rstrip(".").split(","):
+            p = part.strip()
+            if "/" in p:
+                a, b = p.split("/", 1)
+                float(a) / float(b)  # ZeroDivision guard
+            else:
+                float(p)
+        return True
+    except Exception:
+        return False
+
+
 def _m01_extract_answer(final_text: str) -> str:
     t = (final_text or "").replace("<|end|>", " ").strip()
     for marker in ("答：", "答:"):
@@ -1591,9 +1614,21 @@ def _m01_extract_answer(final_text: str) -> str:
         if idx >= 0:
             rest = [ln.strip() for ln in t[idx + len(marker):].splitlines() if ln.strip()]
             if rest:
-                return rest[0]
+                cand = rest[0]
+                if _m01_valid_numeric_answer(cand):
+                    return cand
+                # salvage leading numeric token after 答： (e.g. "答：10 元")
+                m = re.match(rf"^({_M01_NUM_TOKEN}(?:\s*[,，]\s*{_M01_NUM_TOKEN})*)", cand)
+                if m and _m01_valid_numeric_answer(m.group(1)):
+                    return m.group(1)
+                return ""
+    # Never treat arbitrary code lines as an answer: only accept a bare numeric-only text/last line
+    if _m01_valid_numeric_answer(t):
+        return t.strip()
     lines = [ln.strip() for ln in t.splitlines() if ln.strip() and "```" not in ln]
-    return lines[-1] if lines else ""
+    if lines and _m01_valid_numeric_answer(lines[-1]):
+        return lines[-1]
+    return ""
 
 
 def _m01_format_tool_output(out: str, err: str, returncode: int, timed_out: bool = False) -> str:
@@ -1952,20 +1987,23 @@ def _run_m01_pipeline(question: str, sess, tok, say, usage_dict):
 
     ans = _m01_extract_answer(final_text)
     copied_stdout = False
-    if not ans and last_ok_out:
-        ans = last_ok_out
+    used_stdout_fallback = False
+    if (not _m01_valid_numeric_answer(ans)) and _m01_valid_numeric_answer(last_ok_out):
+        ans = last_ok_out.strip()
         copied_stdout = True
-    elif last_ok_out:
-        # Mark verified when answer matches SymPy stdout numerically (loose numeric check via string set)
+        used_stdout_fallback = True
+    elif _m01_valid_numeric_answer(ans) and last_ok_out:
         p_nums = re.findall(r"-?\d+(?:/\d+)?", ans)
         o_nums = re.findall(r"-?\d+(?:/\d+)?", last_ok_out)
         copied_stdout = bool(o_nums) and p_nums == o_nums
-    if not ans:
+    if not _m01_valid_numeric_answer(ans):
         ans = None
 
     say({"type": "final", "answer": ans, "verified": True if copied_stdout else (None if ans is not None else False),
          "self_corrected": bool(ever_failed and last_ok), "rounds": len(tool_trace) or 1,
-         "reason": None if ans is not None else "no_final_answer", "candidate_answer": None,
+         "reason": None if ans is not None else "no_valid_numeric_answer",
+         "answer_note": ("fallback_to_tool_stdout" if used_stdout_fallback else None),
+         "candidate_answer": None,
          "source": "python_sympy", "python_code": codes[-1] if codes else None,
          "code_blocks": codes, "tool_feedback": last_ok_out or None, "tool_trace": tool_trace,
          "raw_answer_text": final_text[:800], "usage": u()})
@@ -3502,7 +3540,7 @@ function addAssistantCard(){
     }else if(ev.type==="final"){
       lastFinal=ev; stopTimer();
       for(const k in rounds){ rounds[k].activeCode=null; if(!rounds[k].text.trim()) rounds[k].think.style.display="none"; }
-      st.spin.style.display="none"; st.st.textContent=ev.self_corrected?"Completed · Self-corrected":"Completed";
+      st.spin.style.display="none"; st.st.textContent=ev.answer==null?"未得出有效答案":(ev.self_corrected?"Completed · Self-corrected":"Completed");
       if(ev.usage&&ev.usage.elapsedMs!=null) st.liveTime.textContent="用时 "+fmtDur(ev.usage.elapsedMs);
       renderFinal(ev);
     }else if(ev.type==="error"){
@@ -3517,11 +3555,15 @@ function addAssistantCard(){
     st.fw.style.display="block";
     let badges="";
     if(ev.self_corrected) badges+=`<span class="badge ok">Self-corrected</span>`;
-    if(ev.source==="python_sympy") badges+=`<span class="badge ok">Python + SymPy</span>`;
     const failed=ev.answer==null;
-    let main=ev.answer!=null?esc(ev.answer):"未能得出数值结果（算式无法计算）";
+    if(ev.source==="python_sympy" && !failed) badges+=`<span class="badge ok">Python + SymPy</span>`;
+    let main=ev.answer!=null?esc(ev.answer):(ev.source==="python_sympy"?"未能得出有效数值答案":"未能得出数值结果（算式无法计算）");
     let extra="";
-    if(ev.answer!=null && ev.verified===false){
+    if(ev.answer==null && ev.source==="python_sympy"){
+      extra+=`<div style="font-size:12px;color:#8b97ab;margin-top:8px;font-weight:400;line-height:1.55">当前 20M 模型仅在特定题型模板（一元一次/二次方程、工程合作、价格折扣、鸡兔同笼等）上训练充分。本题表述超出了它的模板范围，导致代码生成不完整或报错。可在输入框下方切换为 <b>NLA-v2.4-Pro (95M)</b> 重试此类通用应用题。</div>`;
+    }else if(ev.answer!=null && ev.answer_note==="fallback_to_tool_stdout"){
+      extra+=`<div style="font-size:11.5px;color:#8b97ab;margin-top:6px;font-weight:400">答案取自上方 Python/SymPy 代码的真实标准输出（模型文字总结不规范，已自动取数值结果）</div>`;
+    }else if(ev.answer!=null && ev.verified===false){
       const note=ev.source==="multi_part"?"部分小问未通过完整校验，结果供参考":(ev.source==="calculator_expression"?"计算器算式结果（条件或逆运算未全过校验，供参考）":"模型参考值（未通过校验，可能有误）");
       extra+=`<div style="font-size:11.5px;color:#8b97ab;margin-top:6px;font-weight:400">${note}</div>`;
     }
