@@ -16,6 +16,9 @@ import sympy as sp
 TAIL_PRINT = "print(int(_r) if abs(_r - round(_r)) < 1e-9 else (_r if abs(_f - _r) < 1e-9 else ans))"
 TAIL = "_f = float(ans)\n_r = round(_f, 4)\n" + TAIL_PRINT + "\n"
 
+# records the most recent sub-type per domain so gen_cot can pick a matching 思路
+LAST_SUB = {}
+
 
 def num_lit(v):
     f = Fraction(v)
@@ -101,6 +104,7 @@ def gen_circle(rng, heldout):
     r = Fraction(r)
     pi_f = Fraction(314, 100)
     sub = rng.choice(["cr", "ca", "cd", "cda", "from_c_area", "from_c_r", "ring"])
+    LAST_SUB["circle"] = sub
 
     if sub == "cr":
         ans = 2 * pi_f * r
@@ -264,6 +268,7 @@ def gen_tri_area(rng, heldout):
                         "三角形木板", "三角形玻璃", "三角形小旗", "三角形土地", "三角形纸片"])
     u = rng.choice(["厘米", "分米", "米"])
     sub = rng.choice(["fwd", "fwd", "inv_h", "inv_b", "legs", "three"])
+    LAST_SUB["tri_area"] = sub
     lo, hi = (31, 75) if heldout else (4, 42)
     b = rng.randint(lo, hi)
     h = rng.randint(lo, hi)
@@ -378,6 +383,7 @@ def gen_trap_area(rng, heldout):
                         "梯形土地", "梯形草坪", "梯形水渠横截面", "梯形"])
     u = rng.choice(["厘米", "分米", "米"])
     sub = rng.choice(["fwd", "fwd", "inv_h", "inv_a", "inv_b"])
+    LAST_SUB["trap_area"] = sub
     lo, hi = (31, 75) if heldout else (4, 40)
     a = rng.randint(lo, hi)
     b = rng.randint(a + 2, hi + 15)
@@ -475,6 +481,7 @@ def gen_cuboid(rng, heldout):
     w = rng.randint(lo, hi)
     h = rng.randint(lo, hi)
     sub = rng.choice(["vol", "surf", "open", "cube_v", "cube_s", "cube_a", "inv_h", "base"])
+    LAST_SUB["cuboid"] = sub
 
     if sub == "vol":
         ans = Fraction(l * w * h)
@@ -631,6 +638,7 @@ def gen_cuboid(rng, heldout):
 def gen_rect_sq_para(rng, heldout):
     u = rng.choice(["厘米", "分米", "米"])
     sub = rng.choice(["ra", "rs", "rp", "rpsa", "rpsb", "sp", "sa", "spa", "sas", "pa", "ph"])
+    LAST_SUB["rect_sq_para"] = sub
     lo, hi = (31, 75) if heldout else (4, 40)
     a = rng.randint(lo, hi)
     b = rng.randint(lo, hi)
@@ -842,6 +850,7 @@ def gen_rect_sq_para(rng, heldout):
 
 def gen_seq_nth(rng, heldout):
     sub = rng.choice(["inc", "dec", "diff", "first", "idx", "from_p"])
+    LAST_SUB["seq_nth"] = sub
     lo_a, hi_a = (51, 160) if heldout else (3, 60)
     d = rng.randint(2, 15)
     n = rng.randint(6, 45) if not heldout else rng.randint(46, 80)
@@ -981,6 +990,7 @@ def gen_seq_nth(rng, heldout):
 
 def gen_seq_sum(rng, heldout):
     sub = rng.choice(["fl", "fd", "fn"])
+    LAST_SUB["seq_sum"] = sub
     lo_a, hi_a = (41, 120) if heldout else (2, 45)
 
     if sub == "fl":
@@ -1057,6 +1067,7 @@ def gen_seq_sum(rng, heldout):
 
 def gen_seq_other(rng, heldout):
     sub = rng.choice(["pnth", "pnext", "pnext_dec", "gnth", "gnext"])
+    LAST_SUB["seq_other"] = sub
     if sub in ("pnth", "pnext", "pnext_dec"):
         if sub == "pnext_dec":
             d = -rng.randint(2, 9)
@@ -1165,6 +1176,7 @@ def gen_seq_other(rng, heldout):
 def gen_work_eng(rng, heldout):
     sub = rng.choice(["w1", "w2", "w3", "w4", "w5", "w6", "w7", "w7b", "w7c", "w8",
                       "w9", "w10", "w11", "w12", "w13", "w14", "w16"])
+    LAST_SUB["work_eng"] = sub
 
     if sub == "w1":
         n = rng.choice([4, 5, 6, 8, 10, 12, 15, 20, 25])
@@ -1570,6 +1582,7 @@ def gen_work_eng(rng, heldout):
 
 def gen_alloc_ratio(rng, heldout):
     sub = rng.choice(["r1", "r2", "r3", "r4", "r5", "r6"])
+    LAST_SUB["alloc_ratio"] = sub
 
     if sub == "r1":
         a, b = rng.choice([(2, 3), (3, 5), (1, 4), (2, 5), (3, 4), (5, 7), (1, 2), (4, 5), (3, 7)])
@@ -1715,6 +1728,7 @@ def gen_alloc_ratio(rng, heldout):
 
 def gen_func_symbol(rng, heldout):
     sub = rng.choice(["chain", "chain", "twoeq", "op"])
+    LAST_SUB["func_symbol"] = sub
 
     if sub == "chain":
         syms = rng.sample(["○", "△", "□", "☆", "◇", "▽", "◎"], 3)
@@ -1936,6 +1950,7 @@ def gen_func_symbol(rng, heldout):
 
 def gen_func_blank(rng, heldout):
     sub = rng.choice(["div", "lin", "lin_frac", "quad", "shape"])
+    LAST_SUB["func_blank"] = sub
     sym = rng.choice(["○", "△", "□", "☆"])
 
     if sub == "div":
@@ -2083,6 +2098,7 @@ def gen_func_piecewise(rng, heldout):
     sub = rng.choice(["taxi2", "taxi2_inv", "taxi3", "taxi3_inv", "water", "water_inv",
                       "elec", "elec_inv", "tax", "tax_after", "park", "park_inv",
                       "phone", "two_city"])
+    LAST_SUB["func_piecewise"] = sub
 
     if sub == "taxi2":
         f = rng.choice([5, 6, 7, 8, 10])
@@ -2396,6 +2412,7 @@ def _quad_str(a, b, c):
 
 def gen_func_eval(rng, heldout):
     sub = rng.choice(["lin", "quad", "lin_inv", "direct", "inverse", "tile", "shift"])
+    LAST_SUB["func_eval"] = sub
 
     if sub == "lin":
         a = rng.randint(2, 9)
@@ -2545,6 +2562,7 @@ def gen_word_basic(rng, heldout):
                       "percent_of", "percent_whole", "score", "ratio_mix", "seq_ops",
                       "unit_conv", "meet", "norm", "total_work", "sum_diff", "frac_expr",
                       "mult_chain"])
+    LAST_SUB["word_basic"] = sub
 
     if sub == "dist":
         v = rng.randint(40, 180)
