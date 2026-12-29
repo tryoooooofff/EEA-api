@@ -1,14 +1,14 @@
 {
-  "model": "NLA-M0.1-flash-preview (20M)",
-  "weights": "m01_model_int8.onnx (27.5 MB int8, release nla-m01-pilot, same as production)",
-  "overall_score": "19.06%",
+  "model": "NLA-M0.1-flash-preview (20M) v2",
+  "weights": "m01_model_int8.onnx (27.5 MB int8, release nla-m01-pilot-v2, leg-1 step 4549 / 18.63M tokens seen)",
+  "overall_score": "27.64%",
   "metrics_display": {
-    "公式测试": 0.0,
-    "原 dev": 1.67,
-    "纠错标签": 4.17,
-    "Confirm": 0.0,
-    "Keyword 召回": 89.47,
-    "总分": 19.06
+    "公式测试": 50.0,
+    "原 dev": 20.0,
+    "纠错标签": 8.33,
+    "Confirm": 12.5,
+    "Keyword 召回": 47.37,
+    "总分": 27.64
   },
   "pro_s9_v24pro_reference": {
     "总分": "51.04%",
@@ -19,69 +19,98 @@
     "Keyword 召回": "71.05%"
   },
   "protocol": {
-    "formula_dev": "same formula_dev.jsonl[:80], production M0.1 Python/SymPy pipeline, numeric tolerance abs(val-gold)<1e-4",
-    "dev_60": "same balanced_pick(kind=='one_round', 60) from dev.jsonl, production pipeline",
-    "retry_24": "same balanced_pick(kind=='round2', 24); native code repair wrapper (tool feedback '运行错误: ValueError: 结果与题意不符'), graded by final answer abs(val-gold)<1e-4",
-    "confirm_24": "same confirm_check.jsonl 24 false-FAIL items; same native repair feedback, graded by final answer still equal to gold",
-    "keyword_165": "keyword_dev.jsonl[:165], deterministic det_expr on Expression synthesized from model's own code (fallback to question keywords when no code produced)",
-    "total": "unweighted arithmetic mean of the 5 displayed percentages: (0.0 + 1.67 + 4.17 + 0.0 + 89.47) / 5 = 19.062% -> 19.06%"
+    "formula_dev": "formula_dev.jsonl[:80], production M0.1 Python/SymPy pipeline, abs(val-gold)<1e-4",
+    "dev_60": "balanced_pick(kind=='one_round', 60) from dev.jsonl, production pipeline",
+    "retry_24": "balanced_pick(kind=='round2', 24); native code repair wrapper (tool feedback '运行错误: ValueError: 结果与题意不符'), graded by final answer abs(val-gold)<1e-4",
+    "confirm_24": "confirm_check.jsonl 24 false-FAIL items; same native repair feedback, gold parsed from attempt Answer line",
+    "keyword_165": "keyword_dev.jsonl[:165], deterministic det_expr on Expression ops synthesized from model code (fallback to question keywords when no code produced)",
+    "total": "unweighted arithmetic mean of the 5 percentages"
   },
   "details": {
     "formula_by_cat": {
-      "circle": {
-        "n": 10,
-        "final_acc": 0.0
-      },
       "rect_area": {
         "n": 10,
-        "final_acc": 0.0
-      },
-      "seq_arith_nth": {
-        "n": 10,
-        "final_acc": 0.0
-      },
-      "seq_arith_sum": {
-        "n": 10,
-        "final_acc": 0.0
-      },
-      "seq_other": {
-        "n": 10,
-        "final_acc": 0.0
-      },
-      "sq_para_area": {
-        "n": 10,
-        "final_acc": 0.0
+        "acc": 0.2
       },
       "tri_trap_area": {
         "n": 10,
-        "final_acc": 0.0
+        "acc": 0.7
       },
       "volume": {
         "n": 10,
-        "final_acc": 0.0
+        "acc": 0.5
+      },
+      "circle": {
+        "n": 10,
+        "acc": 1.0
+      },
+      "seq_arith_sum": {
+        "n": 10,
+        "acc": 0.6
+      },
+      "seq_arith_nth": {
+        "n": 10,
+        "acc": 0.4
+      },
+      "sq_para_area": {
+        "n": 10,
+        "acc": 0.1
+      },
+      "seq_other": {
+        "n": 10,
+        "acc": 0.5
       }
     },
     "dev_by_cat": {
       "eng": {
         "n": 20,
-        "final_acc": 0.05
+        "acc": 0.2
       },
       "func": {
         "n": 20,
-        "final_acc": 0.0
+        "acc": 0.3
       },
       "other": {
         "n": 20,
-        "final_acc": 0.0
+        "acc": 0.1
+      }
+    },
+    "retry_by_cat": {
+      "eng": {
+        "n": 12,
+        "acc": 0.0833
+      },
+      "func": {
+        "n": 12,
+        "acc": 0.0833
+      }
+    },
+    "confirm_by_cat": {
+      "confirm": {
+        "n": 24,
+        "acc": 0.125
       }
     },
     "keyword_full": {
       "n": 165,
       "expected_kw_n": 38,
-      "expected_kw_hit": 34,
-      "expected_kw_recall": 0.8947,
-      "exact_match_rate": 0.9273,
-      "ungrounded_rate": 0.0545
+      "expected_kw_hit": 18,
+      "expected_kw_recall": 0.4737
+    }
+  },
+  "eval_wall_sec": 265.4,
+  "archive": {
+    "v1_nla_m01_pilot": {
+      "overall_score": "19.06%",
+      "metrics_display": {
+        "公式测试": 0.0,
+        "原 dev": 1.67,
+        "纠错标签": 4.17,
+        "Confirm": 0.0,
+        "Keyword 召回": 89.47,
+        "总分": 19.06
+      },
+      "weights": "m01_model_int8.onnx (27.5 MB int8, release nla-m01-pilot, same as production)"
     }
   }
 }
