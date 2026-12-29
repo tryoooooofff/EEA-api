@@ -1,0 +1,87 @@
+name: M0.1 export checkpoint to ONNX on cloud
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_release:
+        description: "Release holding the PyTorch model asset and tokenizer.json"
+        type: string
+        default: "nla-m01-pilot-v2"
+      target_release:
+        description: "Release to upload the exported ONNX to"
+        type: string
+        default: "nla-m01-pilot-v2"
+      model_asset:
+        description: "PyTorch model asset name (e.g. m01_model_step0009464_....pt)"
+        type: string
+        required: true
+      out_asset:
+        description: "Output ONNX asset name"
+        type: string
+        default: "m01_model_step9464_int8.onnx"
+      bench_asset:
+        description: "Output unified bench result JSON asset name"
+        type: string
+        default: "unified_bench_step9464.json"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: m01-export-cloud-${{ inputs.out_asset }}
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  PYTHONUNBUFFERED: "1"
+  TOKENIZERS_PARALLELISM: "false"
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install export/eval dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "tokenizers==0.21.4" "sympy==1.13.1" numpy onnx onnxruntime
+
+      - name: Download checkpoint and tokenizer
+        run: |
+          mkdir -p /tmp/ckpt /tmp/out
+          gh release download "${{ inputs.source_release }}" -R "${{ github.repository }}" \
+            -p "${{ inputs.model_asset }}" -p tokenizer.json -D /tmp/ckpt --clobber
+          ls -lh /tmp/ckpt
+
+      - name: Export int8 ONNX
+        run: |
+          python -u -m m01_pilot.export_onnx \
+            --ckpt "/tmp/ckpt/${{ inputs.model_asset }}" \
+            --tokenizer /tmp/ckpt/tokenizer.json --out_dir /tmp/out
+          cp /tmp/out/m01_model_int8.onnx "/tmp/out/${{ inputs.out_asset }}"
+          ls -lh /tmp/out
+
+      - name: Upload ONNX to Release
+        run: |
+          gh release upload "${{ inputs.target_release }}" -R "${{ github.repository }}" \
+            "/tmp/out/${{ inputs.out_asset }}" --clobber
+
+      - name: Run unified benchmark on exported ONNX
+        run: |
+          mkdir -p /tmp/bench
+          gh release download "${{ inputs.source_release }}" -R "${{ github.repository }}" \
+            -p formula_dev.jsonl -p dev.jsonl -p confirm_check.jsonl -p keyword_dev.jsonl \
+            -D /tmp/bench --clobber
+          python -u -m m01_pilot.unified_bench_mp \
+            --onnx "/tmp/out/${{ inputs.out_asset }}" \
+            --tokenizer /tmp/ckpt/tokenizer.json \
+            --bench_dir /tmp/bench \
+            --out "/tmp/out/${{ inputs.bench_asset }}" \
+            --workers 4
+          gh release upload "${{ inputs.target_release }}" -R "${{ github.repository }}" \
+            "/tmp/out/${{ inputs.bench_asset }}" --clobber
