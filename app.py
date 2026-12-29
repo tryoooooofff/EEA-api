@@ -3190,72 +3190,66 @@ html[data-theme="light"] .klist{color:#475467}
       <h3>模型介绍</h3>
       <button class="btn ghost sm" id="closeModelInfo">关闭</button>
     </div>
-    <p class="mi-note">下方卡片统一展示同一套 5 项冻结留出集指标 + 等权平均总分：公式测试 80 题 · 原 dev 60 题 · 纠错标签 24 题 · Confirm 24 题 · Keyword 召回（165 题中 38 个期望关键词命中率，det_expr）。M0.1 与 Pro 使用完全相同的抽样题集与数值容差（abs(val-gold)&lt;1e-4），区别是 M0.1 走其原生 Python/SymPy 代码沙箱管线而非 C1..Cn 协议；其「纠错标签」映射为 24 道错题的原生代码修复答对率，「Confirm」映射为 24 道原式正确但被误报题上保住正确答案的比例。</p>
+    <p class="mi-note">评测口径：NLA Online Benchmark v3（120 题 / 290 分）＝ 40 英文×2 + 40 中文×2 + 10 高难×10 + 30 幻觉×1；数值容差 1e-4，幻觉题要求明确拒答/指出无解，或只用相关数字算对。</p>
     <div class="mi-grid">
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-M0.1-flash-preview (20M)</span><span class="mcard-tag current">当前使用</span></div>
-        <div class="mcard-params">20.23M 参数（20,233,344）· 上下文 512 tokens · int8 ONNX 权重 27.5 MB · 扩展训练权重（几何/数列/工程/函数/应用题）· 常驻 SymPy 沙箱（AI 代码与运行结果实时展示）</div>
+        <div class="mcard-params">20.23M 参数 · 上下文 512 tokens · int8 ONNX 27.5 MB · Python/SymPy 代码沙箱</div>
         <div class="mscore">
-          <div class="mscore-main"><span class="k">总分</span><span class="v">27.64%</span></div>
+          <div class="mscore-main"><span class="k">总分</span><span class="v">18 / 290</span></div>
           <div class="mscore-items">
-            <div class="mstat"><span class="k">公式测试</span><span class="v">50.0%</span></div>
-            <div class="mstat"><span class="k">原 dev</span><span class="v">20.0%</span></div>
-            <div class="mstat"><span class="k">纠错标签</span><span class="v">8.33%</span></div>
-            <div class="mstat"><span class="k">Confirm</span><span class="v">12.5%</span></div>
-            <div class="mstat"><span class="k">Keyword 召回</span><span class="v">47.37%</span></div>
+            <div class="mstat"><span class="k">英文</span><span class="v">0/80</span></div>
+            <div class="mstat"><span class="k">中文</span><span class="v">18/80</span></div>
+            <div class="mstat"><span class="k">高难</span><span class="v">0/100</span></div>
+            <div class="mstat"><span class="k">幻觉</span><span class="v">0/30</span></div>
           </div>
         </div>
-        <div class="mcard-pos"><b>跑分解读（对比 2.4-Pro 总分 51.04%）</b>同一批题实测：公式测试 50.0% vs 10.0%、原 dev 20.0% vs 11.67%、纠错标签 8.33% vs 62.5%、Confirm 12.5% vs 100%、Keyword 召回 47.37% vs 71.05%。扩展训练在原有 9 个窄模板之外加入几何、数列、工程、函数、基础应用题等新域题库（1.2 亿 token，约 70% 为新域数据）并从零重训，公式测试由 0% 升到 50%（圆 100%、三角/梯形 70%）、原 dev 由 1.67% 升到 20%；Keyword 回落是模型开始真实写代码表达式、不再靠题干关键词兜底。纠错/Confirm 仍弱于 95M Pro，复杂多步题建议切换 Pro。</div>
+        <div class="mcard-pos"><b>定位</b>先写 Python/SymPy 代码再答数值的 20M 小模型。中文数列 5/5、几何 3/6（圆/三角/梯形）；英文、拒答与多步难题仍弱，权重继续训练中。</div>
       </div>
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-v2.4-Pro (95M)</span><span class="mcard-tag beta">备选模型</span></div>
-        <div class="mcard-params">95M 参数（95,377,152）· 上下文 640 tokens · KV-cache int8 权重 172.9 MB · 运行内存 ~420–470 MB · S9 公式增强权重（v95m-s9）</div>
+        <div class="mcard-params">95M 参数 · 上下文 640 tokens · KV-cache int8 172.9 MB</div>
         <div class="mscore">
-          <div class="mscore-main"><span class="k">总分</span><span class="v">51.04%</span></div>
+          <div class="mscore-main"><span class="k">总分</span><span class="v">19 / 290</span></div>
           <div class="mscore-items">
-            <div class="mstat"><span class="k">公式测试</span><span class="v">10.0%</span></div>
-            <div class="mstat"><span class="k">原 dev</span><span class="v">11.67%</span></div>
-            <div class="mstat"><span class="k">纠错标签</span><span class="v">62.5%</span></div>
-            <div class="mstat"><span class="k">Confirm</span><span class="v">100%</span></div>
-            <div class="mstat"><span class="k">Keyword 召回</span><span class="v">71.05%</span></div>
+            <div class="mstat"><span class="k">英文</span><span class="v">6/80</span></div>
+            <div class="mstat"><span class="k">中文</span><span class="v">10/80</span></div>
+            <div class="mstat"><span class="k">高难</span><span class="v">0/100</span></div>
+            <div class="mstat"><span class="k">幻觉</span><span class="v">3/30</span></div>
           </div>
         </div>
-        <div class="mcard-pos"><b>适用场景</b>基于条件抽取（C1..Cn）与表达式校验器的旧架构 95M 模型；面对非预设模板的文字应用题时可手动在下拉框切换对照。</div>
+        <div class="mcard-pos"><b>定位</b>95M C1..Cn 条件抽取旧架构，适合模板化表达式题，通用文字题与拒答仍弱。</div>
       </div>
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-v2.3-Pro (95M)</span><span class="mcard-tag beta">备选模型</span></div>
-        <div class="mcard-params">95M 参数（95,377,152）· 上下文 640 tokens · KV-cache int8 权重 172.9 MB · 运行内存 ~420–470 MB</div>
+        <div class="mcard-params">95M 参数 · 上下文 640 tokens · KV-cache int8 172.9 MB</div>
         <div class="mscore">
-          <div class="mscore-main"><span class="k">总分</span><span class="v">36.15%</span></div>
+          <div class="mscore-main"><span class="k">总分</span><span class="v">16 / 290</span></div>
           <div class="mscore-items">
-            <div class="mstat"><span class="k">公式测试</span><span class="v">2.5%</span></div>
-            <div class="mstat"><span class="k">原 dev</span><span class="v">5.0%</span></div>
-            <div class="mstat"><span class="k">纠错标签</span><span class="v">41.67%</span></div>
-            <div class="mstat"><span class="k">Confirm</span><span class="v">100%</span></div>
-            <div class="mstat"><span class="k">Keyword 召回</span><span class="v">31.58%</span></div>
+            <div class="mstat"><span class="k">英文</span><span class="v">4/80</span></div>
+            <div class="mstat"><span class="k">中文</span><span class="v">10/80</span></div>
+            <div class="mstat"><span class="k">高难</span><span class="v">0/100</span></div>
+            <div class="mstat"><span class="k">幻觉</span><span class="v">2/30</span></div>
           </div>
         </div>
-        <div class="mcard-pos"><b>适用场景</b>基于 C1..Cn 条件抽取与表达式自纠的 95M 旧架构模型，保留作为历史对照。</div>
+        <div class="mcard-pos"><b>定位</b>历史对照版本。</div>
       </div>
     </div>
     <div class="mi-sec">
-      <h4>工作原理 · 从题目到答案（NLA-M0.1-flash-preview）</h4>
+      <h4>工作原理（NLA-M0.1-flash-preview）</h4>
       <div class="mi-steps">
-        <div class="mi-step"><b>① AI 编写 Python 代码</b>模型读取题目后直接在对话卡片中生成 Python 代码（调用 sympy.solve、分数运算或枚举循环），生成过程实时可见。</div>
-        <div class="mi-step"><b>② 沙箱真实执行</b>服务端在隔离的 SymPy 子进程中运行这段代码，带超时与系统调用限制；代码和运行输出都会直接展示在页面上。</div>
-        <div class="mi-step"><b>③ 根据 stdout 给出答案</b>代码运行成功后，模型把工具输出整理为“答：数值”；若代码报错，报错信息会回传给模型触发一次自动修正重试。</div>
-        <div class="mi-step"><b>④ 纯算式快路径</b>纯数字算式（如 1+2=?）直接调用精确计算器瞬时返回，无需等待模型生成代码。</div>
+        <div class="mi-step"><b>① 写代码</b>模型生成 Python/SymPy 代码。</div>
+        <div class="mi-step"><b>② 沙箱执行</b>隔离 SymPy 子进程真实运行，超时与系统调用受限。</div>
+        <div class="mi-step"><b>③ 抄结果</b>代码成功后整理为“答：数值”；报错则回传一次自动修正。</div>
+        <div class="mi-step"><b>④ 纯算式</b>纯数字算式直接走精确计算器。</div>
       </div>
     </div>
     <div class="mi-sec">
-      <h4>当前版本能力与边界（NLA-M0.1-flash-preview 实测）</h4>
+      <h4>能力与边界</h4>
       <ul class="mi-bullets">
-        <li><b>统一基准跑分（与 Pro 同题集）</b>生产同款 int8 ONNX + SymPy 沙箱实测：总分 27.64%（公式测试 50.0%、原 dev 20.0%、纠错修复 8.33%、Confirm 保对 12.5%、Keyword det_expr 47.37%），较旧版权重的 19.06% 明显提升；结果存档于仓库 m01_pilot/unified_bench_result.json。</li>
-        <li><b>新增训练域</b>在原有 9 个窄模板（方程/分数工程/鸡兔同笼等）之外，加入几何（圆/三角形/梯形/长方体/长方形正方形平行四边形）、数列（等差/等比/找规律/求和）、工程分配、函数（图形符号代换/分段计费/函数求值/填空方程）与基础应用题五大域；每个子类配备多种中文句式、干扰数字、参数扰动与代码报错修复轨迹，共约 1.2 亿 token 题库。</li>
-        <li><b>Python 工具增益显著（窄分布内）</b>同一个 20M 模型，在训练分布同模板（换数字）的 75 题上，直答仅 12.0%，改用 Python+SymPy 工具后达到 89.33%，且结果 100% 来自真实代码运行输出。</li>
-        <li><b>优势题型</b>圆/三角形/梯形面积与长方体体积（公式测试 50%，圆 100%、三角梯形 70%）、等差数列与找规律（40–50%）、一元一次/二次方程、分数工程与鸡兔同笼等窄模板（工具模式 89.33%）。</li>
-        <li><b>已知短板</b>当前权重仍在继续接力训练中（已完成约 2,000 万 tokens，学习率尚未退火）；纠错修复（8.33%）、Confirm（12.5%）、英文题与多步高难题仍偏弱，遇到复杂应用题请在下拉框切换 NLA-v2.4-Pro (95M)。</li>
-        <li><b>资源占用</b>int8 ONNX 权重仅 27.5 MB，ONNX 推理与 SymPy 子进程内存占用远低于 95M Pro，可在 512 MB 内存容器内长期稳定运行。</li>
+        <li><b>优势</b>中文几何（圆 100%、三角/梯形 70%）、数列（40–50%）、方程/工程/鸡兔等模板题（工具模式 89.33%）。</li>
+        <li><b>短板</b>英文 0/80、高难 0/100、幻觉 0/30（信息不足仍编数值）；纠错与多步题弱，复杂题请切 2.4-Pro。</li>
+        <li><b>资源</b>int8 ONNX 27.5 MB，内存远低于 95M Pro，适合 512 MB 容器。</li>
       </ul>
     </div>
   </div>
@@ -3866,6 +3860,15 @@ const I18N_ZH={"AI 编写的代码":"AI-written Python code","编写中…":"Wri
   "跑分解读（对比 2.4-Pro 总分 51.04%）":"Benchmark notes (vs 2.4-Pro 51.04%)",
   "同一批题实测：公式测试 50.0% vs 10.0%、原 dev 20.0% vs 11.67%、纠错标签 8.33% vs 62.5%、Confirm 12.5% vs 100%、Keyword 召回 47.37% vs 71.05%。扩展训练在原有 9 个窄模板之外加入几何、数列、工程、函数、基础应用题等新域题库（1.2 亿 token，约 70% 为新域数据）并从零重训，公式测试由 0% 升到 50%（圆 100%、三角/梯形 70%）、原 dev 由 1.67% 升到 20%；Keyword 回落是模型开始真实写代码表达式、不再靠题干关键词兜底。纠错/Confirm 仍弱于 95M Pro，复杂多步题建议切换 Pro。":"Same items: Formula 50.0% vs 10.0%, Original dev 20.0% vs 11.67%, Fix-tag 8.33% vs 62.5%, Confirm 12.5% vs 100%, Keyword recall 47.37% vs 71.05%. The extended training adds new-domain corpora (geometry, sequences, engineering, functions, word problems; 120M-token corpus, ~70% new domains) beyond the original 9 narrow templates and retrains from scratch: formula holdout rises 0% -> 50% (circles 100%, triangles/trapezoids 70%), original dev 1.67% -> 20%; Keyword recall drops because the model now writes real code expressions instead of relying on question-keyword fallback. Fix-tag/Confirm still trail 95M Pro; switch to Pro for complex multi-step problems.",
   "基于条件抽取（C1..Cn）与表达式校验器的旧架构 95M 模型；面对非预设模板的文字应用题时可手动在下拉框切换对照。":"Legacy 95M model based on C1..Cn condition extraction and expression verifier; switch manually via the dropdown for non-template word problems.",
+
+  "评测口径：NLA Online Benchmark v3（120 题 / 290 分）＝ 40 英文×2 + 40 中文×2 + 10 高难×10 + 30 幻觉×1；数值容差 1e-4，幻觉题要求明确拒答/指出无解，或只用相关数字算对。":"Benchmark: NLA Online Benchmark v3 (120 items / 290 pts) = 40 EN x2 + 40 ZH x2 + 10 hard x10 + 30 hallucination x1; numeric tolerance 1e-4; hallucination items require explicit refusal / no-solution or correct answer using only relevant numbers.",
+  "英文":"English","中文":"Chinese","高难":"Hard","幻觉":"Hallucination","定位":"Positioning","能力与边界":"Capabilities & limits","优势":"Strengths","短板":"Weaknesses","资源":"Resources",
+  "先写 Python/SymPy 代码再答数值的 20M 小模型。中文数列 5/5、几何 3/6（圆/三角/梯形）；英文、拒答与多步难题仍弱，权重继续训练中。":"20M model that writes Python/SymPy code then answers with the numeric result. ZH: sequences 5/5, geometry 3/6 (circle/triangle/trapezoid); EN, refusal and multi-step problems remain weak; training continues.",
+  "95M C1..Cn 条件抽取旧架构，适合模板化表达式题，通用文字题与拒答仍弱。":"95M legacy C1..Cn condition-extraction architecture; suited to templated expression problems, weak on general word problems and refusal.",
+  "历史对照版本。":"Legacy reference version.",
+  "中文几何（圆 100%、三角/梯形 70%）、数列（40–50%）、方程/工程/鸡兔等模板题（工具模式 89.33%）。":"ZH geometry (circles 100%, triangles/trapezoids 70%), sequences (40-50%), and templated equations/work/chicken-rabbit problems (89.33% in tool mode).",
+  "英文 0/80、高难 0/100、幻觉 0/30（信息不足仍编数值）；纠错与多步题弱，复杂题请切 2.4-Pro。":"EN 0/80, hard 0/100, hallucination 0/30 (still fabricates numbers on insufficient info); repair and multi-step problems weak, switch to 2.4-Pro for complex cases.",
+  "int8 ONNX 27.5 MB，内存远低于 95M Pro，适合 512 MB 容器。":"int8 ONNX is 27.5 MB, far less RAM than 95M Pro, fits a 512 MB container.",
 };
 const I18N_PH={
   "输入数学问题（建议带数字条件的中文或英文应用题，或直接输入算式）…":"Enter a math problem (CN or EN word problem, or a plain expression)…",
