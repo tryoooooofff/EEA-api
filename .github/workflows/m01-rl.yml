@@ -1,0 +1,175 @@
+name: NLA-M0.1-flash-preview RL (GRPO, anti-hallucination)
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_release:
+        description: "CoT SFT 权重所在的 Release（取 m01_latest_pointer.json 的 model_asset 作为 RL 初始策略）"
+        type: string
+        default: "nla-m01-pilot-cot"
+      release_tag:
+        description: "RL 产物 Release tag"
+        type: string
+        default: "nla-m01-pilot-rl"
+      train_minutes:
+        description: "每一段训练多少分钟"
+        type: string
+        default: "270"
+      legs:
+        description: "接力段数（1 / 2 / 3）"
+        type: string
+        default: "1"
+      save_every_min:
+        description: "checkpoint 上传间隔分钟"
+        type: string
+        default: "10"
+      lr:
+        description: "RL 学习率"
+        type: string
+        default: "0.0001"
+      kl_beta:
+        description: "KL 惩罚系数"
+        type: string
+        default: "0.02"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nla-m01-rl-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
+  BASE_RELEASE: ${{ inputs.base_release }}
+  TOKENIZERS_PARALLELISM: "false"
+
+jobs:
+  train:
+    name: rl-leg-${{ matrix.leg }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        leg: ${{ fromJSON(inputs.legs == '1' && '[1]' || inputs.legs == '2' && '[1,2]' || '[1,2,3]') }}
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+      PYTHONUNBUFFERED: "1"
+      TRAIN_MIN: ${{ inputs.train_minutes }}
+      SAVE_MIN: ${{ inputs.save_every_min }}
+      RL_LR: ${{ inputs.lr }}
+      KL_BETA: ${{ inputs.kl_beta }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CPU RL dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "tokenizers==0.21.4" "sympy==1.13.1" numpy
+
+      - name: Ensure Release exists
+        run: |
+          nproc && free -h || true
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" >/dev/null 2>&1 || \
+            gh release create "$RELEASE_TAG" -R "${{ github.repository }}" \
+              --title "NLA-M0.1-flash-preview RL (20M CPU)" \
+              --notes "GRPO RL checkpoints for NLA-M0.1-flash-preview with heavy number-hallucination penalty."
+
+      - name: Download base SFT checkpoint and tokenizer
+        run: |
+          mkdir -p /tmp/rlbase /tmp/rlout
+          gh release download "$BASE_RELEASE" -R "${{ github.repository }}" \
+            -p m01_latest_pointer.json -p tokenizer.json -D /tmp/rlbase --clobber
+          MODEL_ASSET=$(python3 -c 'import json; print(json.load(open("/tmp/rlbase/m01_latest_pointer.json"))["model_asset"])')
+          echo "Base SFT model asset: $MODEL_ASSET"
+          gh release download "$BASE_RELEASE" -R "${{ github.repository }}" \
+            -p "$MODEL_ASSET" -D /tmp/rlbase/model_w --clobber
+          cp "/tmp/rlbase/model_w/$MODEL_ASSET" /tmp/rlbase/base_model.pt
+          ls -lh /tmp/rlbase/base_model.pt /tmp/rlbase/tokenizer.json
+
+      - name: Train RL leg (10-minute checkpoint sync)
+        run: |
+          if [ "${{ matrix.leg }}" = "1" ]; then
+            RESUME_ARGS="--resume never --ckpt /tmp/rlbase/base_model.pt"
+          else
+            RESUME_ARGS="--resume auto --ckpt /tmp/rlbase/base_model.pt"
+          fi
+          SCHED_MIN=$(python3 -c "print(float('$TRAIN_MIN') * float('${{ inputs.legs }}'))")
+          echo "Resume: $RESUME_ARGS | LR=$RL_LR | KL=$KL_BETA | horizon=$SCHED_MIN min"
+          python -u -m m01_pilot.rl_grpo \
+            --ckpt /tmp/rlbase/base_model.pt --tokenizer /tmp/rlbase/tokenizer.json \
+            --out_dir /tmp/rlout --train_minutes "$TRAIN_MIN" --schedule_total_min "$SCHED_MIN" \
+            --save_every_min "$SAVE_MIN" --lr "$RL_LR" --kl_beta "$KL_BETA" \
+            --group_size 4 --questions_per_step 2 --max_new 160 --temperature 0.9 --threads 4 \
+            $RESUME_ARGS --repo "${{ github.repository }}" --release_tag "$RELEASE_TAG" --upload 1
+
+      - name: Sync metrics to Release
+        if: ${{ !cancelled() }}
+        run: |
+          for f in live_metrics.json rl_history.jsonl; do
+            if [ -f "/tmp/rlout/$f" ]; then
+              gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" "/tmp/rlout/$f" --clobber || true
+            fi
+          done
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" --json assets --jq '.assets[] | [.name, .size] | @tsv' || true
+
+  publish:
+    name: export-rl-onnx
+    needs: [train]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      OMP_NUM_THREADS: "4"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install export dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "tokenizers==0.21.4" "sympy==1.13.1" numpy onnx onnxruntime
+
+      - name: Download latest RL checkpoint and tokenizer
+        run: |
+          mkdir -p /tmp/rldl /tmp/rlfinal
+          gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
+            -p m01_latest_pointer.json -p live_metrics.json -D /tmp/rldl --clobber
+          gh release download "$BASE_RELEASE" -R "${{ github.repository }}" \
+            -p tokenizer.json -D /tmp/rldl --clobber
+          MODEL_ASSET=$(python3 -c 'import json; print(json.load(open("/tmp/rldl/m01_latest_pointer.json"))["model_asset"])')
+          echo "Model asset: $MODEL_ASSET"
+          gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
+            -p "$MODEL_ASSET" -D /tmp/rldl/model_w --clobber
+          cp "/tmp/rldl/model_w/$MODEL_ASSET" /tmp/rldl/m01_model_latest.pt
+          ls -lh /tmp/rldl/m01_model_latest.pt
+
+      - name: Export ONNX (fp32 + int8)
+        run: |
+          python -u -m m01_pilot.export_onnx \
+            --ckpt /tmp/rldl/m01_model_latest.pt --tokenizer /tmp/rldl/tokenizer.json \
+            --out_dir /tmp/rlfinal
+
+      - name: Upload RL deliverables to Release
+        run: |
+          gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+            /tmp/rlfinal/m01_model_fp32.onnx /tmp/rlfinal/m01_model_int8.onnx \
+            /tmp/rlfinal/m01_export_summary.json /tmp/rlfinal/tokenizer.json \
+            /tmp/rldl/live_metrics.json --clobber
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" --json assets --jq '.assets[] | [.name, .size] | @tsv'
