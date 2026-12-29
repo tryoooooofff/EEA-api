@@ -80,8 +80,8 @@ MODEL_SWITCH_COOLDOWN = float(os.environ.get("MODEL_SWITCH_COOLDOWN", "3"))
 DEFAULT_MODEL_CATALOG = {
     "m01-pilot": {
         "label": "NLA-M0.1-flash-preview (20M)",
-        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-v2/m01_model_int8.onnx",
-        "file": "m01_model_int8.onnx",
+        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-v2/m01_model_step9464_int8.onnx",
+        "file": "m01_model_step9464_int8.onnx",
         "tokenizer_url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-v2/tokenizer.json",
         "tokenizer_file": "m01_tokenizer.json",
         "profile": "m01",
@@ -3204,15 +3204,15 @@ html[data-theme="light"] .klist{color:#475467}
         <div class="mcard-top"><span class="mcard-name">NLA-M0.1-flash-preview (20M)</span><span class="mcard-tag current">当前使用</span></div>
         <div class="mcard-params">20.23M 参数 · 上下文 512 tokens · int8 ONNX 27.5 MB · Python/SymPy 代码沙箱</div>
         <div class="mscore">
-          <div class="mscore-main"><span class="k">总分</span><span class="v">18 / 290</span></div>
+          <div class="mscore-main"><span class="k">总分</span><span class="v">20 / 290</span></div>
           <div class="mscore-items">
             <div class="mstat"><span class="k">英文</span><span class="v">0/80</span></div>
-            <div class="mstat"><span class="k">中文</span><span class="v">18/80</span></div>
+            <div class="mstat"><span class="k">中文</span><span class="v">20/80</span></div>
             <div class="mstat"><span class="k">高难</span><span class="v">0/100</span></div>
             <div class="mstat"><span class="k">幻觉</span><span class="v">0/30</span></div>
           </div>
         </div>
-        <div class="mcard-pos"><b>定位</b>先写 Python/SymPy 代码再答数值的 20M 小模型。中文数列 5/5、几何 3/6（圆/三角/梯形）；英文、拒答与多步难题仍弱，权重继续训练中。</div>
+        <div class="mcard-pos"><b>定位</b>先写 Python/SymPy 代码再答数值的 20M 小模型（leg-1 全量 270 分钟权重）。中文数列 4/5、几何 3/6；英文、拒答与多步难题仍弱，思维链训练进行中。</div>
       </div>
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-v2.4-Pro (95M)</span><span class="mcard-tag beta">备选模型</span></div>
@@ -3255,8 +3255,8 @@ html[data-theme="light"] .klist{color:#475467}
     <div class="mi-sec">
       <h4>能力与边界</h4>
       <ul class="mi-bullets">
-        <li><b>优势</b>中文几何（圆 100%、三角/梯形 70%）、数列（40–50%）、方程/工程/鸡兔等模板题（工具模式 89.33%）。</li>
-        <li><b>短板</b>英文 0/80、高难 0/100、幻觉 0/30（信息不足仍编数值）；纠错与多步题弱，复杂题请切 2.4-Pro。</li>
+        <li><b>优势</b>中文数列 4/5、几何 3/6（圆/三角/梯形），工具模式代码计算稳定。</li>
+        <li><b>短板</b>英文 0/80、高难 0/100、幻觉 0/30（信息不足仍编数值）；复杂多步题弱，请切 2.4-Pro。</li>
         <li><b>资源</b>int8 ONNX 27.5 MB，内存远低于 95M Pro，适合 512 MB 容器。</li>
       </ul>
     </div>
@@ -3876,7 +3876,9 @@ const I18N_ZH={"AI 编写的代码":"AI-written Python code","编写中…":"Wri
   "95M C1..Cn 条件抽取旧架构，适合模板化表达式题，通用文字题与拒答仍弱。":"95M legacy C1..Cn condition-extraction architecture; suited to templated expression problems, weak on general word problems and refusal.",
   "历史对照版本。":"Legacy reference version.",
   "中文几何（圆 100%、三角/梯形 70%）、数列（40–50%）、方程/工程/鸡兔等模板题（工具模式 89.33%）。":"ZH geometry (circles 100%, triangles/trapezoids 70%), sequences (40-50%), and templated equations/work/chicken-rabbit problems (89.33% in tool mode).",
-  "英文 0/80、高难 0/100、幻觉 0/30（信息不足仍编数值）；纠错与多步题弱，复杂题请切 2.4-Pro。":"EN 0/80, hard 0/100, hallucination 0/30 (still fabricates numbers on insufficient info); repair and multi-step problems weak, switch to 2.4-Pro for complex cases.",
+  "英文 0/80、高难 0/100、幻觉 0/30（信息不足仍编数值）；复杂多步题弱，请切 2.4-Pro。":"EN 0/80, hard 0/100, hallucination 0/30 (still fabricates numbers on insufficient info); complex multi-step problems weak, switch to 2.4-Pro.",
+  "中文数列 4/5、几何 3/6（圆/三角/梯形），工具模式代码计算稳定。":"ZH sequence 4/5, geometry 3/6 (circle/triangle/trapezoid); tool-mode code calculation is solid.",
+  "先写 Python/SymPy 代码再答数值的 20M 小模型（leg-1 全量 270 分钟权重）。中文数列 4/5、几何 3/6；英文、拒答与多步难题仍弱，思维链训练进行中。":"20M small model that writes Python/SymPy code first (full 270-min leg-1 weights). ZH sequence 4/5, geometry 3/6; EN, refusal and multi-step problems still weak; CoT training in progress.",
   "int8 ONNX 27.5 MB，内存远低于 95M Pro，适合 512 MB 容器。":"int8 ONNX is 27.5 MB, far less RAM than 95M Pro, fits a 512 MB container.",
 };
 const I18N_PH={

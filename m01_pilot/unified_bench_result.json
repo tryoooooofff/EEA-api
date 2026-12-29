@@ -1,14 +1,14 @@
 {
-  "model": "NLA-M0.1-flash-preview (20M) v2",
-  "weights": "m01_model_int8.onnx (27.5 MB int8, release nla-m01-pilot-v2, leg-1 step 4549 / 18.63M tokens seen)",
-  "overall_score": "27.64%",
+  "model": "NLA-M0.1-flash-preview (20M) leg-1 full",
+  "weights": "m01_model_step9464_int8.onnx (release nla-m01-pilot-v2, leg-1 full step 9464 / 38.76M tokens seen)",
+  "overall_score": "34.47%",
   "metrics_display": {
-    "公式测试": 50.0,
-    "原 dev": 20.0,
-    "纠错标签": 8.33,
-    "Confirm": 12.5,
+    "公式测试": 67.5,
+    "原 dev": 28.33,
+    "纠错标签": 0.0,
+    "Confirm": 29.17,
     "Keyword 召回": 47.37,
-    "总分": 27.64
+    "总分": 34.47
   },
   "pro_s9_v24pro_reference": {
     "总分": "51.04%",
@@ -111,6 +111,20 @@
         "总分": 19.06
       },
       "weights": "m01_model_int8.onnx (27.5 MB int8, release nla-m01-pilot, same as production)"
+    }
+  },
+  "archives": {
+    "step4549_27.64": {
+      "weights": "m01_model_int8.onnx (27.5 MB int8, release nla-m01-pilot-v2, leg-1 step 4549 / 18.63M tokens seen)",
+      "overall_score": "27.64%",
+      "metrics_display": {
+        "公式测试": 50.0,
+        "原 dev": 20.0,
+        "纠错标签": 8.33,
+        "Confirm": 12.5,
+        "Keyword 召回": 47.37,
+        "总分": 27.64
+      }
     }
   }
 }
