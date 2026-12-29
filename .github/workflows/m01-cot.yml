@@ -39,6 +39,10 @@ on:
         description: "可选：cosine 总周期分钟数（续训时填累计总时长；留空=train_minutes*legs）"
         type: string
         default: ""
+      reuse_data:
+        description: "1=若本 release_tag 已有 m01-cot-v1 数据集则直接复用（用于提前生成并人工审查语料）；0=总是重新生成"
+        type: string
+        default: "1"
 
 permissions:
   contents: write
@@ -75,6 +79,7 @@ jobs:
       SFT_LR: ${{ inputs.lr }}
       FRESH: ${{ inputs.fresh }}
       SCHED_TOTAL: ${{ inputs.sched_total_min }}
+      REUSE_DATA: ${{ inputs.reuse_data }}
     steps:
       - uses: actions/checkout@v4
 
@@ -101,17 +106,32 @@ jobs:
           mkdir -p /tmp/m01cot
           LEG="${{ matrix.leg }}"
           if [ "$LEG" = "1" ] && [ "$FRESH" = "1" ]; then
-            echo "Generating CoT SFT dataset ($DATA_TOKENS tokens) with v2 tokenizer..."
-            gh release download "$BASE_RELEASE" -R "${{ github.repository }}" \
-              -p tokenizer.json -D /tmp/m01cot --clobber
-            python -u -m m01_pilot.gen_cot --out_dir /tmp/m01cot \
-              --tokenizer_path /tmp/m01cot/tokenizer.json \
-              --target_tokens "$DATA_TOKENS" --workers 4
-            gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
-              /tmp/m01cot/train_ids.bin /tmp/m01cot/train_mask.bin \
-              /tmp/m01cot/tokenizer.json /tmp/m01cot/cot_samples.json --clobber
-            gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
-              /tmp/m01cot/data_manifest.json --clobber
+            NEED_GEN=1
+            if [ "$REUSE_DATA" = "1" ]; then
+              mkdir -p /tmp/cotchk
+              if gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
+                    -p data_manifest.json -D /tmp/cotchk --clobber 2>/dev/null && \
+                 python3 -c "import json,sys; sys.exit(0 if json.load(open('/tmp/cotchk/data_manifest.json')).get('data_version')=='m01-cot-v1' else 1)"; then
+                echo "Reusing pre-generated CoT dataset from Release $RELEASE_TAG..."
+                gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
+                  -p train_ids.bin -p train_mask.bin -p tokenizer.json -p data_manifest.json \
+                  -D /tmp/m01cot --clobber
+                if [ -s /tmp/m01cot/train_ids.bin ]; then NEED_GEN=0; fi
+              fi
+            fi
+            if [ "$NEED_GEN" = "1" ]; then
+              echo "Generating CoT SFT dataset ($DATA_TOKENS tokens) with v2 tokenizer..."
+              gh release download "$BASE_RELEASE" -R "${{ github.repository }}" \
+                -p tokenizer.json -D /tmp/m01cot --clobber
+              python -u -m m01_pilot.gen_cot --out_dir /tmp/m01cot \
+                --tokenizer_path /tmp/m01cot/tokenizer.json \
+                --target_tokens "$DATA_TOKENS" --workers 4
+              gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+                /tmp/m01cot/train_ids.bin /tmp/m01cot/train_mask.bin \
+                /tmp/m01cot/tokenizer.json /tmp/m01cot/cot_samples.json --clobber
+              gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+                /tmp/m01cot/data_manifest.json --clobber
+            fi
           else
             echo "Downloading CoT dataset from Release $RELEASE_TAG..."
             gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
@@ -203,10 +223,16 @@ jobs:
             --ckpt /tmp/cotdl/m01_model_latest.pt --tokenizer /tmp/cotdl/tokenizer.json \
             --out_dir /tmp/cotfinal
 
+      - name: Evaluate CoT checkpoint on benchmark v3 (290 pts)
+        run: |
+          python -u -m m01_pilot.eval_v3_cot \
+            --ckpt /tmp/cotdl/m01_model_latest.pt --tokenizer /tmp/cotdl/tokenizer.json \
+            --bench m01_pilot/bench_v3.jsonl --out /tmp/cotfinal/m01_eval_v3_cot.json --threads 4
+
       - name: Upload CoT deliverables to Release
         run: |
           gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
             /tmp/cotfinal/m01_model_fp32.onnx /tmp/cotfinal/m01_model_int8.onnx \
             /tmp/cotfinal/m01_export_summary.json /tmp/cotfinal/tokenizer.json \
-            /tmp/cotdl/live_metrics.json --clobber
+            /tmp/cotfinal/m01_eval_v3_cot.json /tmp/cotdl/live_metrics.json --clobber
           gh release view "$RELEASE_TAG" -R "${{ github.repository }}" --json assets --jq '.assets[] | [.name, .size] | @tsv'

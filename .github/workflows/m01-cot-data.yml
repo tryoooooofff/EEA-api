@@ -1,0 +1,78 @@
+name: NLA-M0.1-flash-preview CoT data pre-generation
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "CoT 数据/训练 Release tag"
+        type: string
+        default: "nla-m01-pilot-cot"
+      base_release:
+        description: "提供 v2 tokenizer 的 Release"
+        type: string
+        default: "nla-m01-pilot-v2"
+      data_tokens:
+        description: "CoT 题库目标 token 数"
+        type: string
+        default: "40000000"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nla-m01-cot-data-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
+  BASE_RELEASE: ${{ inputs.base_release }}
+  TOKENIZERS_PARALLELISM: "false"
+
+jobs:
+  gen-data:
+    name: generate-cot-data
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PYTHONUNBUFFERED: "1"
+      DATA_TOKENS: ${{ inputs.data_tokens }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install data generation dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "tokenizers==0.21.4" "sympy==1.13.1" numpy
+
+      - name: Ensure Release exists
+        run: |
+          nproc && free -h || true
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" >/dev/null 2>&1 || \
+            gh release create "$RELEASE_TAG" -R "${{ github.repository }}" \
+              --title "NLA-M0.1-flash-preview CoT SFT (20M CPU)" \
+              --notes "CoT SFT dataset/checkpoints for NLA-M0.1-flash-preview."
+
+      - name: Generate CoT SFT dataset with v2 tokenizer
+        run: |
+          mkdir -p /tmp/cotdata
+          gh release download "$BASE_RELEASE" -R "${{ github.repository }}" \
+            -p tokenizer.json -D /tmp/cotdata --clobber
+          python -u -m m01_pilot.gen_cot --out_dir /tmp/cotdata \
+            --tokenizer_path /tmp/cotdata/tokenizer.json \
+            --target_tokens "$DATA_TOKENS" --workers 4
+          cat /tmp/cotdata/data_manifest.json
+          ls -lh /tmp/cotdata
+
+      - name: Upload CoT dataset to Release (manifest last)
+        run: |
+          gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+            /tmp/cotdata/train_ids.bin /tmp/cotdata/train_mask.bin \
+            /tmp/cotdata/tokenizer.json /tmp/cotdata/cot_samples.json --clobber
+          gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+            /tmp/cotdata/data_manifest.json --clobber
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" --json assets --jq '.assets[] | [.name, .size] | @tsv'
