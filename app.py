@@ -3152,22 +3152,22 @@ html[data-theme="light"] .klist{color:#475467}
       <h3>模型介绍</h3>
       <button class="btn ghost sm" id="closeModelInfo">关闭</button>
     </div>
-    <p class="mi-note">当前默认模型为 NLA-M0.1-flash-preview（20M + Python/SymPy 工具）；原 NLA-Flash-2.0 / Flash-2.1 已从服务移除。下方 M0.1 卡片展示其配对工具实验实测结果；Pro 卡片保留统一验证器留出集指标供参考。</p>
+    <p class="mi-note">下方卡片统一展示同一套 5 项冻结留出集指标 + 等权平均总分：公式测试 80 题 · 原 dev 60 题 · 纠错标签 24 题 · Confirm 24 题 · Keyword 召回（165 题中 38 个期望关键词命中率，det_expr）。M0.1 与 Pro 使用完全相同的抽样题集与数值容差（abs(val-gold)&lt;1e-4），区别是 M0.1 走其原生 Python/SymPy 代码沙箱管线而非 C1..Cn 协议；其「纠错标签」映射为 24 道错题的原生代码修复答对率，「Confirm」映射为 24 道原式正确但被误报题上保住正确答案的比例。</p>
     <div class="mi-grid">
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-M0.1-flash-preview (20M)</span><span class="mcard-tag current">当前使用</span></div>
         <div class="mcard-params">20.23M 参数（20,233,344）· 上下文 512 tokens · int8 ONNX 权重 27.5 MB · 常驻 SymPy 沙箱（AI 代码与运行结果实时展示）</div>
         <div class="mscore">
-          <div class="mscore-main"><span class="k">熟题型配对实测（75 题）</span><span class="v">89.33%</span></div>
+          <div class="mscore-main"><span class="k">总分</span><span class="v">19.06%</span></div>
           <div class="mscore-items">
-            <div class="mstat"><span class="k">纯直答（同权重）</span><span class="v">12.0%</span></div>
-            <div class="mstat"><span class="k">代码执行率</span><span class="v">100%</span></div>
-            <div class="mstat"><span class="k">结果抄对率</span><span class="v">100%</span></div>
-            <div class="mstat"><span class="k">方程准确率</span><span class="v">96%</span></div>
-            <div class="mstat"><span class="k">分数/工程题</span><span class="v">100%</span></div>
+            <div class="mstat"><span class="k">公式测试</span><span class="v">0.0%</span></div>
+            <div class="mstat"><span class="k">原 dev</span><span class="v">1.67%</span></div>
+            <div class="mstat"><span class="k">纠错标签</span><span class="v">4.17%</span></div>
+            <div class="mstat"><span class="k">Confirm</span><span class="v">0.0%</span></div>
+            <div class="mstat"><span class="k">Keyword 召回</span><span class="v">89.47%</span></div>
           </div>
         </div>
-        <div class="mcard-pos"><b>工作方式</b>模型先写出 Python（SymPy）代码，服务端沙箱真实执行并把 stdout/报错展示出来；模型根据运行结果给出最终答案，代码报错时会自动修正重试一次。</div>
+        <div class="mcard-pos"><b>跑分解读（对比 2.4-Pro 总分 51.04%）</b>同一批题实测：公式测试 0% vs 10.0%、原 dev 1.67% vs 11.67%、纠错标签 4.17% vs 62.5%、Confirm 0.0% vs 100%；Keyword 召回 89.47% vs 71.05%（det_expr 确定性规则在模型未产出代码表达式时退回仅按题面词匹配，因此分数偏高，不代表模型表达式能力强于 Pro）。熟模板题（方程/鸡兔同笼等）工具模式仍可达 89.33%，但通用留出集泛化明显弱于 95M Pro。</div>
       </div>
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-v2.4-Pro (95M)</span><span class="mcard-tag beta">备选模型</span></div>
@@ -3212,9 +3212,10 @@ html[data-theme="light"] .klist{color:#475467}
     <div class="mi-sec">
       <h4>当前版本能力与边界（NLA-M0.1-flash-preview 实测）</h4>
       <ul class="mi-bullets">
-        <li><b>Python 工具增益显著</b>同一个 20M 模型，在训练分布同模板（换数字）的 75 题上，直答仅 12.0%，改用 Python+SymPy 工具后达到 89.33%，且结果 100% 来自真实代码运行输出。</li>
+        <li><b>统一基准跑分（与 Pro 同题集）</b>生产同款 int8 ONNX + SymPy 沙箱实测：总分 19.06%（公式测试 0.0%、原 dev 1.67%、纠错修复 4.17%、Confirm 保对 0.0%、Keyword det_expr 89.47%），结果存档于仓库 m01_pilot/unified_bench_result.json。主要失分原因是面对几何公式、工程应用等陌生题型时未按模板写出有效代码（部分题直接输出代码片段而非“答：数值”）。</li>
+        <li><b>Python 工具增益显著（窄分布内）</b>同一个 20M 模型，在训练分布同模板（换数字）的 75 题上，直答仅 12.0%，改用 Python+SymPy 工具后达到 89.33%，且结果 100% 来自真实代码运行输出。</li>
         <li><b>优势题型</b>一元一次/二次方程（96%）、分数工程/合作效率与价格涨跌应用题（100%）、鸡兔同笼枚举（72%）。</li>
-        <li><b>已知短板</b>从零只训练了约 1,500 万 tokens（约 4.5 小时 CPU），对训练模板之外的新问法泛化较弱（未见过句式的留出集 4.0%），也不擅长闲聊或开放式写作。遇到答非所问的题目，属于小模型泛化限制。</li>
+        <li><b>已知短板</b>从零只训练了约 1,500 万 tokens（约 4.5 小时 CPU），只见过 9 类窄模板；在 2.4-Pro 的通用冻结留出集（几何公式、分数工程、鸡兔以外的函数/数列题）上表现远低于 2.4-Pro（总分 19.06% vs 51.04%），遇到非模板题请在下拉框切换 NLA-v2.4-Pro (95M)。</li>
         <li><b>资源占用</b>int8 ONNX 权重仅 27.5 MB，ONNX 推理与 SymPy 子进程内存占用远低于 95M Pro，可在 512 MB 内存容器内长期稳定运行。</li>
       </ul>
     </div>
@@ -3817,7 +3818,11 @@ const I18N_ZH={"AI 编写的代码":"AI-written Python code","编写中…":"Wri
   "确定性 det_expr：165 题上 ungrounded_rate 0.0364、expected_kw_recall 0.7105、exact_match 0.897，零额外推理开销，不依赖子代理模型。":"Deterministic det_expr on 165 items: ungrounded_rate 0.0364, expected_kw_recall 0.7105, exact_match 0.897; zero extra inference cost and no sub-agent model needed.",
   "30M 轻量专用模型，不是通用大模型；答案以计算器校验后的 Expression 结果为准，纯算术题无需等待模型生成。":"A 30M task-specific model, not a general-purpose LLM. Final answers follow the calculator-verified Expression; pure arithmetic needs no model generation.",
   "所有卡片统一采用同一验证器规则与同一批冻结留出集（生成上限 max_new=160）：公式测试 80 题 · 原 dev 60 题 · 纠错标签 24 题 · Confirm 24 题 · Keyword 召回（165 题中 38 个期望关键词命中率，det_expr），不再混用旧 96 题 IQ 榜单。总分为上述 5 项指标的等权平均（算术平均）。":"All cards share one verifier rule set and the same frozen holdout sets (max_new=160): Formula 80, Original dev 60, Fix-tag 24, Confirm 24, and Keyword recall (hit rate of 38 expected keywords across 165 prompts, det_expr); the old 96-item IQ leaderboard is no longer mixed in. Overall Score is the unweighted mean of the 5 metrics above.",
-  "总分":"Overall Score",
+  "总分":"Overall Score","Confirm":"Confirm","备选模型":"Alternative",
+  "下方卡片统一展示同一套 5 项冻结留出集指标 + 等权平均总分：公式测试 80 题 · 原 dev 60 题 · 纠错标签 24 题 · Confirm 24 题 · Keyword 召回（165 题中 38 个期望关键词命中率，det_expr）。M0.1 与 Pro 使用完全相同的抽样题集与数值容差（abs(val-gold)<1e-4），区别是 M0.1 走其原生 Python/SymPy 代码沙箱管线而非 C1..Cn 协议；其「纠错标签」映射为 24 道错题的原生代码修复答对率，「Confirm」映射为 24 道原式正确但被误报题上保住正确答案的比例。":"All cards show the same 5 frozen holdout metrics + equal-weight Overall Score: Formula 80, Original dev 60, Fix-tag 24, Confirm 24, and Keyword recall (38 expected keywords over 165 prompts, det_expr). M0.1 and Pro use the exact same sampled items and numeric tolerance (abs(val-gold)<1e-4); M0.1 runs its native Python/SymPy sandbox pipeline instead of the C1..Cn protocol. For M0.1, Fix-tag maps to repair answer accuracy on 24 wrong attempts, and Confirm maps to keeping the right answer on 24 false-alarm items.",
+  "跑分解读（对比 2.4-Pro 总分 51.04%）":"Benchmark notes (vs 2.4-Pro 51.04%)",
+  "同一批题实测：公式测试 0% vs 10.0%、原 dev 1.67% vs 11.67%、纠错标签 4.17% vs 62.5%、Confirm 0.0% vs 100%；Keyword 召回 89.47% vs 71.05%（det_expr 确定性规则在模型未产出代码表达式时退回仅按题面词匹配，因此分数偏高，不代表模型表达式能力强于 Pro）。熟模板题（方程/鸡兔同笼等）工具模式仍可达 89.33%，但通用留出集泛化明显弱于 95M Pro。":"Same items: Formula 0% vs 10.0%, Original dev 1.67% vs 11.67%, Fix-tag 4.17% vs 62.5%, Confirm 0.0% vs 100%; Keyword recall 89.47% vs 71.05% (deterministic det_expr falls back to question-only keywords when no code expression exists, inflating recall). On narrow trained templates (equations, chicken-rabbit) tool mode still hits 89.33%, but general holdout generalization trails 95M Pro.",
+  "基于条件抽取（C1..Cn）与表达式校验器的旧架构 95M 模型；面对非预设模板的文字应用题时可手动在下拉框切换对照。":"Legacy 95M model based on C1..Cn condition extraction and expression verifier; switch manually via the dropdown for non-template word problems.",
 };
 const I18N_PH={
   "输入数学问题（建议带数字条件的中文或英文应用题，或直接输入算式）…":"Enter a math problem (CN or EN word problem, or a plain expression)…",
