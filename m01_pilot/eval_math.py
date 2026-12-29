@@ -84,7 +84,7 @@ def run_tool_episode(model, tok, question: str, max_new_code: int = 192, max_new
         steps_log.append({"role": f"code_turn_{turn}", "code": code[:1500], "tool_feedback": fb})
 
         # Append <|end|>, tool feedback wrapped with <|tool|>...<|end|>, and next <|assistant|>
-        ctx = ctx + [END_ID] + seg_encode(tok, f"<|tool|>{fb}<|end|><|assistant|>")
+        ctx = ctx + gen_ids + [END_ID] + seg_encode(tok, f"<|tool|>{fb}<|end|><|assistant|>")
         if len(ctx) > 780 and turn == 0:
             # Keep context bounded; force final answer on next turn by flagging a final-prompt tail
             ctx = ctx[-780:] + seg_encode(tok, "\n请根据上面的工具返回直接写出最终答案“答：数值”：")
