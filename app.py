@@ -3194,7 +3194,7 @@ html[data-theme="light"] .klist{color:#475467}
     <div class="mi-grid">
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-M0.1-flash-preview (20M)</span><span class="mcard-tag current">当前使用</span></div>
-        <div class="mcard-params">20.23M 参数（20,233,344）· 上下文 512 tokens · int8 ONNX 权重 27.5 MB · v2 扩展权重（nla-m01-pilot-v2，几何/数列/工程/函数/应用题）· 常驻 SymPy 沙箱（AI 代码与运行结果实时展示）</div>
+        <div class="mcard-params">20.23M 参数（20,233,344）· 上下文 512 tokens · int8 ONNX 权重 27.5 MB · 扩展训练权重（几何/数列/工程/函数/应用题）· 常驻 SymPy 沙箱（AI 代码与运行结果实时展示）</div>
         <div class="mscore">
           <div class="mscore-main"><span class="k">总分</span><span class="v">27.64%</span></div>
           <div class="mscore-items">
@@ -3205,7 +3205,7 @@ html[data-theme="light"] .klist{color:#475467}
             <div class="mstat"><span class="k">Keyword 召回</span><span class="v">47.37%</span></div>
           </div>
         </div>
-        <div class="mcard-pos"><b>跑分解读（对比 2.4-Pro 总分 51.04%）</b>同一批题实测：公式测试 50.0% vs 10.0%、原 dev 20.0% vs 11.67%、纠错标签 8.33% vs 62.5%、Confirm 12.5% vs 100%、Keyword 召回 47.37% vs 71.05%。v2 在 v1 的 9 个窄模板外新增几何/数列/工程/函数/基础应用题等约 70% 新域训练数据（1.2 亿 token 题库）并从零重训，公式测试由 0% 升到 50%，圆 100%、三角/梯形 70%；Keyword 回落是模型开始真实写代码表达式、不再靠题干关键词兜底。纠错/Confirm 仍弱于 95M Pro，复杂多步题建议切换 Pro。</div>
+        <div class="mcard-pos"><b>跑分解读（对比 2.4-Pro 总分 51.04%）</b>同一批题实测：公式测试 50.0% vs 10.0%、原 dev 20.0% vs 11.67%、纠错标签 8.33% vs 62.5%、Confirm 12.5% vs 100%、Keyword 召回 47.37% vs 71.05%。扩展训练在原有 9 个窄模板之外加入几何、数列、工程、函数、基础应用题等新域题库（1.2 亿 token，约 70% 为新域数据）并从零重训，公式测试由 0% 升到 50%（圆 100%、三角/梯形 70%）、原 dev 由 1.67% 升到 20%；Keyword 回落是模型开始真实写代码表达式、不再靠题干关键词兜底。纠错/Confirm 仍弱于 95M Pro，复杂多步题建议切换 Pro。</div>
       </div>
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-v2.4-Pro (95M)</span><span class="mcard-tag beta">备选模型</span></div>
@@ -3250,10 +3250,11 @@ html[data-theme="light"] .klist{color:#475467}
     <div class="mi-sec">
       <h4>当前版本能力与边界（NLA-M0.1-flash-preview 实测）</h4>
       <ul class="mi-bullets">
-        <li><b>统一基准跑分（与 Pro 同题集）</b>生产同款 int8 ONNX + SymPy 沙箱实测：总分 27.64%（公式测试 50.0%、原 dev 20.0%、纠错修复 8.33%、Confirm 保对 12.5%、Keyword det_expr 47.37%），较 v1 的 19.06% 明显提升；结果存档于仓库 m01_pilot/unified_bench_result.json。</li>
+        <li><b>统一基准跑分（与 Pro 同题集）</b>生产同款 int8 ONNX + SymPy 沙箱实测：总分 27.64%（公式测试 50.0%、原 dev 20.0%、纠错修复 8.33%、Confirm 保对 12.5%、Keyword det_expr 47.37%），较旧版权重的 19.06% 明显提升；结果存档于仓库 m01_pilot/unified_bench_result.json。</li>
+        <li><b>新增训练域</b>在原有 9 个窄模板（方程/分数工程/鸡兔同笼等）之外，加入几何（圆/三角形/梯形/长方体/长方形正方形平行四边形）、数列（等差/等比/找规律/求和）、工程分配、函数（图形符号代换/分段计费/函数求值/填空方程）与基础应用题五大域；每个子类配备多种中文句式、干扰数字、参数扰动与代码报错修复轨迹，共约 1.2 亿 token 题库。</li>
         <li><b>Python 工具增益显著（窄分布内）</b>同一个 20M 模型，在训练分布同模板（换数字）的 75 题上，直答仅 12.0%，改用 Python+SymPy 工具后达到 89.33%，且结果 100% 来自真实代码运行输出。</li>
         <li><b>优势题型</b>圆/三角形/梯形面积与长方体体积（公式测试 50%，圆 100%、三角梯形 70%）、等差数列与找规律（40–50%）、一元一次/二次方程、分数工程与鸡兔同笼等窄模板（工具模式 89.33%）。</li>
-        <li><b>已知短板</b>当前 v2 为 4 段接力训练的第 1 段（leg-1，约 1,860 万 tokens，学习率尚未退火）；纠错修复（8.33%）、Confirm（12.5%）与多步高难题仍偏弱，遇到复杂应用题请在下拉框切换 NLA-v2.4-Pro (95M)。</li>
+        <li><b>已知短板</b>当前权重仍在继续接力训练中（已完成约 2,000 万 tokens，学习率尚未退火）；纠错修复（8.33%）、Confirm（12.5%）、英文题与多步高难题仍偏弱，遇到复杂应用题请在下拉框切换 NLA-v2.4-Pro (95M)。</li>
         <li><b>资源占用</b>int8 ONNX 权重仅 27.5 MB，ONNX 推理与 SymPy 子进程内存占用远低于 95M Pro，可在 512 MB 内存容器内长期稳定运行。</li>
       </ul>
     </div>
@@ -3863,7 +3864,7 @@ const I18N_ZH={"AI 编写的代码":"AI-written Python code","编写中…":"Wri
   "总分":"Overall Score","Confirm":"Confirm","备选模型":"Alternative",
   "下方卡片统一展示同一套 5 项冻结留出集指标 + 等权平均总分：公式测试 80 题 · 原 dev 60 题 · 纠错标签 24 题 · Confirm 24 题 · Keyword 召回（165 题中 38 个期望关键词命中率，det_expr）。M0.1 与 Pro 使用完全相同的抽样题集与数值容差（abs(val-gold)<1e-4），区别是 M0.1 走其原生 Python/SymPy 代码沙箱管线而非 C1..Cn 协议；其「纠错标签」映射为 24 道错题的原生代码修复答对率，「Confirm」映射为 24 道原式正确但被误报题上保住正确答案的比例。":"All cards show the same 5 frozen holdout metrics + equal-weight Overall Score: Formula 80, Original dev 60, Fix-tag 24, Confirm 24, and Keyword recall (38 expected keywords over 165 prompts, det_expr). M0.1 and Pro use the exact same sampled items and numeric tolerance (abs(val-gold)<1e-4); M0.1 runs its native Python/SymPy sandbox pipeline instead of the C1..Cn protocol. For M0.1, Fix-tag maps to repair answer accuracy on 24 wrong attempts, and Confirm maps to keeping the right answer on 24 false-alarm items.",
   "跑分解读（对比 2.4-Pro 总分 51.04%）":"Benchmark notes (vs 2.4-Pro 51.04%)",
-  "同一批题实测：公式测试 50.0% vs 10.0%、原 dev 20.0% vs 11.67%、纠错标签 8.33% vs 62.5%、Confirm 12.5% vs 100%、Keyword 召回 47.37% vs 71.05%。v2 在 v1 的 9 个窄模板外新增几何/数列/工程/函数/基础应用题等约 70% 新域训练数据（1.2 亿 token 题库）并从零重训，公式测试由 0% 升到 50%，圆 100%、三角/梯形 70%；Keyword 回落是模型开始真实写代码表达式、不再靠题干关键词兜底。纠错/Confirm 仍弱于 95M Pro，复杂多步题建议切换 Pro。":"Same items: Formula 50.0% vs 10.0%, Original dev 20.0% vs 11.67%, Fix-tag 8.33% vs 62.5%, Confirm 12.5% vs 100%, Keyword recall 47.37% vs 71.05%. v2 adds ~70% new-domain training data (geometry, sequences, engineering, functions, word problems; 120M-token corpus) on top of the 9 narrow v1 templates and retrains from scratch: formula holdout rises 0% -> 50% (circles 100%, triangles/trapezoids 70%); Keyword recall drops because the model now writes real code expressions instead of relying on question-keyword fallback. Fix-tag/Confirm still trail 95M Pro; switch to Pro for complex multi-step problems.",
+  "同一批题实测：公式测试 50.0% vs 10.0%、原 dev 20.0% vs 11.67%、纠错标签 8.33% vs 62.5%、Confirm 12.5% vs 100%、Keyword 召回 47.37% vs 71.05%。扩展训练在原有 9 个窄模板之外加入几何、数列、工程、函数、基础应用题等新域题库（1.2 亿 token，约 70% 为新域数据）并从零重训，公式测试由 0% 升到 50%（圆 100%、三角/梯形 70%）、原 dev 由 1.67% 升到 20%；Keyword 回落是模型开始真实写代码表达式、不再靠题干关键词兜底。纠错/Confirm 仍弱于 95M Pro，复杂多步题建议切换 Pro。":"Same items: Formula 50.0% vs 10.0%, Original dev 20.0% vs 11.67%, Fix-tag 8.33% vs 62.5%, Confirm 12.5% vs 100%, Keyword recall 47.37% vs 71.05%. The extended training adds new-domain corpora (geometry, sequences, engineering, functions, word problems; 120M-token corpus, ~70% new domains) beyond the original 9 narrow templates and retrains from scratch: formula holdout rises 0% -> 50% (circles 100%, triangles/trapezoids 70%), original dev 1.67% -> 20%; Keyword recall drops because the model now writes real code expressions instead of relying on question-keyword fallback. Fix-tag/Confirm still trail 95M Pro; switch to Pro for complex multi-step problems.",
   "基于条件抽取（C1..Cn）与表达式校验器的旧架构 95M 模型；面对非预设模板的文字应用题时可手动在下拉框切换对照。":"Legacy 95M model based on C1..Cn condition extraction and expression verifier; switch manually via the dropdown for non-template word problems.",
 };
 const I18N_PH={

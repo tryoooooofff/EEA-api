@@ -4,13 +4,18 @@ on:
   workflow_dispatch:
     inputs:
       preset:
-        description: "运行档位：smoke=单段 5.5h 冒烟；night4=4 段接力（跨夜）；night8=8 段接力"
+        description: "运行档位：smoke=单段 5.5h 冒烟；night3=3 段接力；night4=4 段接力（跨夜）；night8=8 段接力"
         type: choice
         options:
           - smoke
+          - night3
           - night4
           - night8
         default: smoke
+      sched_legs:
+        description: "可选：cosine LR 总周期按多少段计算（续训时填原计划总段数，如 night3 续训填 4；留空=等于 LEGS_COUNT）"
+        type: string
+        default: ""
       fresh_start:
         description: "第 1 段是否从第 0 步重新训练（true=全新训练；false=续接 Release 上的断点）"
         type: boolean
@@ -61,13 +66,14 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        leg: ${{ fromJSON(inputs.preset == 'smoke' && '[1]' || inputs.preset == 'night4' && '[1,2,3,4]' || '[1,2,3,4,5,6,7,8]') }}
+        leg: ${{ fromJSON(inputs.preset == 'smoke' && '[1]' || inputs.preset == 'night3' && '[1,2,3]' || inputs.preset == 'night4' && '[1,2,3,4]' || '[1,2,3,4,5,6,7,8]') }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       OMP_NUM_THREADS: "4"
       MKL_NUM_THREADS: "4"
       PYTHONUNBUFFERED: "1"
-      LEGS_COUNT: ${{ inputs.preset == 'smoke' && 1 || inputs.preset == 'night4' && 4 || 8 }}
+      LEGS_COUNT: ${{ inputs.preset == 'smoke' && 1 || inputs.preset == 'night3' && 3 || inputs.preset == 'night4' && 4 || 8 }}
+      SCHED_LEGS: ${{ inputs.sched_legs }}
       TRAIN_MIN: ${{ inputs.train_minutes }}
       SAVE_MIN: ${{ inputs.save_every_min }}
       DATA_TOKENS: ${{ inputs.data_tokens }}
@@ -124,7 +130,8 @@ jobs:
           if [ "${{ matrix.leg }}" = "1" ] && [ "${{ inputs.fresh_start }}" = "true" ]; then
             RESUME="never"
           fi
-          SCHED_MIN=$(python3 -c "print(float('$TRAIN_MIN') * float('$LEGS_COUNT'))")
+          SCHED_N="${SCHED_LEGS:-$LEGS_COUNT}"
+          SCHED_MIN=$(python3 -c "print(float('$TRAIN_MIN') * float('$SCHED_N'))")
           echo "Resume mode: $RESUME, LR schedule horizon: $SCHED_MIN min"
           python -u -m m01_pilot.train \
             --data_dir /tmp/m01data --out_dir /tmp/m01out \
