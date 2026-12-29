@@ -4,10 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       per_cell:
-        description: "Prompts per coarse domain (eq/frac/enum) per cell"
-        default: "25"
+        description: "Prompts per coarse domain (eq/frac/enum/geo/seq/eng2/func/other) per cell"
+        default: "10"
+      release_tag:
+        description: "Release tag to evaluate (e.g. nla-m01-pilot or nla-m01-pilot-v2)"
+        default: "nla-m01-pilot-v2"
       upload_release:
-        description: "Overwrite m01_eval.json on release nla-m01-pilot"
+        description: "Overwrite m01_eval.json on the selected release"
         type: boolean
         default: true
 
@@ -15,7 +18,7 @@ permissions:
   contents: write
 
 env:
-  RELEASE_TAG: nla-m01-pilot
+  RELEASE_TAG: ${{ inputs.release_tag }}
   TOKENIZERS_PARALLELISM: "false"
 
 jobs:
@@ -52,7 +55,7 @@ jobs:
           cp "/tmp/m01dl/model_w/$MODEL_ASSET" /tmp/m01dl/m01_model_latest.pt
           ls -lh /tmp/m01dl/m01_model_latest.pt
 
-      - name: Run paired eval across all 3 coarse domains
+      - name: Run paired eval across all coarse domains
         run: |
           python -u -m m01_pilot.eval_math \
             --ckpt /tmp/m01dl/m01_model_latest.pt \

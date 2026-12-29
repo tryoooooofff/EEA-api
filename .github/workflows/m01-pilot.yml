@@ -28,23 +28,27 @@ on:
         type: string
         default: "10"
       data_tokens:
-        description: "题库生成目标 token 数（默认 4000 万，训练会打乱重复抽样）"
+        description: "题库生成目标 token 数（默认 1.2 亿，训练会打乱重复抽样）"
         type: string
-        default: "40000000"
+        default: "120000000"
       eval_per_cell:
-        description: "评测时每个 (领域 x 数据切分) 单元取多少题（4 个单元共享同一批题）"
+        description: "评测时每个 (粗领域 x 数据切分) 单元取多少题（8 个粗领域 x 2 切分）"
         type: string
-        default: "25"
+        default: "10"
+      release_tag:
+        description: "实验 Release tag（默认 nla-m01-pilot-v2，隔离线上 nla-m01-pilot 资产）"
+        type: string
+        default: "nla-m01-pilot-v2"
 
 permissions:
   contents: write
 
 concurrency:
-  group: nla-m01-pilot-cpu
+  group: nla-m01-pilot-cpu-${{ inputs.release_tag }}
   cancel-in-progress: false
 
 env:
-  RELEASE_TAG: nla-m01-pilot
+  RELEASE_TAG: ${{ inputs.release_tag }}
   TOKENIZERS_PARALLELISM: "false"
 
 jobs:
@@ -145,7 +149,7 @@ jobs:
     needs: [train]
     if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       OMP_NUM_THREADS: "4"
@@ -207,4 +211,55 @@ jobs:
         with:
           name: NLA-M0.1-flash-preview-results
           path: /tmp/m01final/
+          retention-days: 30
+
+  unified-bench:
+    name: unified-benchmark-m01-vs-protocol
+    needs: [publish]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      OMP_NUM_THREADS: "4"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install bench dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "tokenizers==0.21.4" "sympy==1.13.1" numpy onnxruntime
+
+      - name: Download frozen benchmark sets and exported model
+        env:
+          EEA_TOKEN: ${{ secrets.EEA_PAT }}
+        run: |
+          mkdir -p /tmp/ref /tmp/m01onnx /tmp/benchout
+          GH_TOKEN="$EEA_TOKEN" gh release download flash-s10-data -R tryoooooofff/EEA             -p dev.jsonl -p keyword_dev.jsonl -p formula_dev.jsonl -D /tmp/ref --clobber
+          GH_TOKEN="$EEA_TOKEN" gh release download pro-s7-r2-data -R tryoooooofff/EEA             -p confirm_check.jsonl -D /tmp/ref --clobber
+          gh release download "$RELEASE_TAG" -R "${{ github.repository }}"             -p m01_model_int8.onnx -p tokenizer.json -D /tmp/m01onnx --clobber
+          ls -lh /tmp/m01onnx /tmp/ref
+
+      - name: Run unified benchmark (same frozen protocol as NLA-v2.4-Pro)
+        run: |
+          python -u -m m01_pilot.unified_bench             --onnx /tmp/m01onnx/m01_model_int8.onnx             --tokenizer /tmp/m01onnx/tokenizer.json             --bench_dir /tmp/ref             --out /tmp/benchout/m01_unified_bench.json             --threads 4
+
+      - name: Upload unified benchmark result to Release
+        if: always()
+        run: |
+          if [ -f /tmp/benchout/m01_unified_bench.json ]; then
+            gh release upload "$RELEASE_TAG" -R "${{ github.repository }}"               /tmp/benchout/m01_unified_bench.json --clobber
+            cat /tmp/benchout/m01_unified_bench.json
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m01-unified-bench
+          path: /tmp/benchout/
           retention-days: 30

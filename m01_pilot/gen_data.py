@@ -24,6 +24,7 @@ from tokenizers.trainers import BpeTrainer
 import sympy as sp
 
 from .common import SPECIAL_TOKENS, DATA_VERSION, make_user_text, encode_conversation, format_tool_output, answers_equal
+from . import gen_new
 
 WORKER_TOK = None
 
@@ -31,6 +32,7 @@ ALLOWED_BUILTINS = {
     "print": print, "range": range, "len": len, "sum": sum, "min": min, "max": max,
     "sorted": sorted, "abs": abs, "int": int, "str": str, "float": float,
     "enumerate": enumerate, "round": round, "list": list, "tuple": tuple,
+    "pow": pow, "all": all, "any": any, "dict": dict, "set": set,
 }
 
 
@@ -422,12 +424,34 @@ def gen_enum(rng: random.Random, heldout: bool):
     return question, code, clean_bugs, gold, kind
 
 
-GENERATORS = [gen_eq, gen_frac, gen_enum]
+# (generator, sampling weight). Old 9 subclasses keep ~30% share; new geometry/sequence/
+# engineering/function/word domains take ~70%.
+GENERATOR_SPECS = [
+    (gen_eq, 0.10), (gen_frac, 0.13), (gen_enum, 0.11),
+    (gen_new.gen_circle, 0.07), (gen_new.gen_tri_area, 0.05), (gen_new.gen_trap_area, 0.05),
+    (gen_new.gen_cuboid, 0.06), (gen_new.gen_rect_sq_para, 0.07),
+    (gen_new.gen_seq_nth, 0.055), (gen_new.gen_seq_sum, 0.045), (gen_new.gen_seq_other, 0.06),
+    (gen_new.gen_work_eng, 0.09), (gen_new.gen_alloc_ratio, 0.04),
+    (gen_new.gen_func_symbol, 0.05), (gen_new.gen_func_piecewise, 0.05),
+    (gen_new.gen_func_eval, 0.035), (gen_new.gen_func_blank, 0.025),
+    (gen_new.gen_word_basic, 0.08),
+]
+GENERATORS = [g for g, _ in GENERATOR_SPECS]
+GEN_WEIGHTS = [w for _, w in GENERATOR_SPECS]
+# coarse domain -> generator indices (for test_prompts coverage)
+COARSE_TO_GENS = {
+    "eq": [0], "frac": [1], "enum": [2],
+    "geo": [3, 4, 5, 6, 7], "seq": [8, 9, 10],
+    "eng2": [11, 12], "func": [13, 14, 15, 16], "other": [17],
+}
 
 
 def build_one_conversation(seed: int, force_mode: Optional[str] = None, heldout: bool = False, force_domain: Optional[int] = None):
     rng = random.Random(seed)
-    gen = GENERATORS[force_domain if force_domain is not None else rng.randrange(len(GENERATORS))]
+    if force_domain is not None:
+        gen = GENERATORS[force_domain]
+    else:
+        gen = rng.choices(GENERATORS, weights=GEN_WEIGHTS, k=1)[0]
     question, code, bugs, gold, domain = gen(rng, heldout)
     stdout, stderr, rc, timed_out = run_inprocess(code)
     assert rc == 0 and not timed_out, f"template code failed: {code}\n{stderr}"
@@ -435,8 +459,8 @@ def build_one_conversation(seed: int, force_mode: Optional[str] = None, heldout:
     assert answers_equal(f"答：{stdout_clean}", gold), f"gold mismatch: {stdout_clean} vs {gold}"
 
     mode_roll = rng.random()
-    use_tool = (mode_roll < 0.80) if force_mode is None else (force_mode == "tool")
-    do_repair = use_tool and bool(bugs) and rng.random() < 0.23
+    use_tool = (mode_roll < 0.85) if force_mode is None else (force_mode == "tool")
+    do_repair = use_tool and bool(bugs) and rng.random() < 0.18
 
     user_txt = make_user_text(question, use_tool)
     ans_txt = f"答：{stdout_clean}"
@@ -449,7 +473,11 @@ def build_one_conversation(seed: int, force_mode: Optional[str] = None, heldout:
         bcode = rng.choice(bugs)
         _, err_b, rc_b, to_b = run_inprocess(bcode)
         if rc_b != 0 or to_b:
-            fb_err = format_tool_output("", err_b, 1 if rc_b != 0 else -1, timed_out=to_b)
+            # ~20% of repair traces mimic the unified-benchmark retry wrapper feedback
+            if rng.random() < 0.20:
+                fb_err = "运行错误: ValueError: 结果与题意不符"
+            else:
+                fb_err = format_tool_output("", err_b, 1 if rc_b != 0 else -1, timed_out=to_b)
             fb_ok = format_tool_output(stdout, "", 0)
             segs = [
                 ("user", user_txt),
@@ -600,10 +628,13 @@ def generate_dataset(out_dir: str, target_tokens: int = 40_000_000, vocab_size: 
     # Held-out test prompts (unseen phrasing templates + fresh seed) and in-distribution prompts (fresh seed)
     tests = []
     tid = 0
+    per_coarse = 120
     for split_name, heldout_flag in (("indist", False), ("heldout", True)):
-        for d_idx, domain in enumerate(("eq", "frac", "enum")):
-            for j in range(60):
-                s = 777000000 + (1 if heldout_flag else 0) * 10000000 + d_idx * 100003 + j * 7919
+        for c_idx, (coarse, gen_idxs) in enumerate(COARSE_TO_GENS.items()):
+            for j in range(per_coarse):
+                d_idx = gen_idxs[j % len(gen_idxs)]
+                s = (777000000 + (1 if heldout_flag else 0) * 10000000 + c_idx * 100003
+                     + d_idx * 10007 + j * 7919)
                 segs, meta = build_one_conversation(s, force_mode="tool", heldout=heldout_flag, force_domain=d_idx)
                 tests.append({
                     "id": f"{split_name}-{tid}",

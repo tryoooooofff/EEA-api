@@ -16,7 +16,7 @@ END_ID = 1
 USER_ID = 2
 ASSISTANT_ID = 3
 TOOL_ID = 4
-DATA_VERSION = "m01-data-v1"
+DATA_VERSION = "m01-data-v2"
 
 MODEL_DISPLAY_NAME = "NLA-M0.1-flash-preview"
 

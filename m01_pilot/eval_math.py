@@ -113,6 +113,9 @@ def run_tool_episode(model, tok, question: str, max_new_code: int = 192, max_new
     }
 
 
+COARSE_ORDER = ["eq", "frac", "enum", "geo", "seq", "eng2", "func", "other"]
+
+
 def coarse_domain(d: str) -> str:
     if d == "eq" or d.startswith("quad"):
         return "eq"
@@ -120,6 +123,16 @@ def coarse_domain(d: str) -> str:
         return "frac"
     if d.startswith("enum"):
         return "enum"
+    if d in ("circle", "tri_area", "trap_area", "cuboid", "rect_sq_para"):
+        return "geo"
+    if d.startswith("seq"):
+        return "seq"
+    if d in ("work_eng", "alloc_ratio"):
+        return "eng2"
+    if d.startswith("func"):
+        return "func"
+    if d.startswith("word"):
+        return "other"
     return d
 
 
@@ -143,9 +156,11 @@ def run_eval(ckpt_path: str, tokenizer_path: str, test_json: str, out_path: str,
         k = (x["split"], coarse_domain(x["domain"]), x["domain"])
         sub_pools.setdefault(k, []).append(x)
 
+    present_coarse = {k[1] for k in sub_pools}
+    coarse_list = [c for c in COARSE_ORDER if c in present_coarse] + sorted(present_coarse - set(COARSE_ORDER))
     selected = []
     for split in ("indist", "heldout"):
-        for cdom in ("eq", "frac", "enum"):
+        for cdom in coarse_list:
             fine_keys = sorted(k[2] for k in sub_pools if k[0] == split and k[1] == cdom)
             idx_map = {fk: 0 for fk in fine_keys}
             picked = []
@@ -269,6 +284,7 @@ def run_eval(ckpt_path: str, tokenizer_path: str, test_json: str, out_path: str,
         "checkpoint": os.path.basename(ckpt_path),
         "eval_wall_sec": round(time.time() - t0, 1),
         "per_cell_per_domain": per_cell,
+        "coarse_domains": coarse_list,
         "cells": cells,
         "samples": samples,
     }
