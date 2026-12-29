@@ -31,6 +31,29 @@ on:
         description: "KL 惩罚系数"
         type: string
         default: "0.02"
+  workflow_call:
+    inputs:
+      base_release:
+        type: string
+        default: "nla-m01-pilot-cot"
+      release_tag:
+        type: string
+        default: "nla-m01-pilot-rl"
+      train_minutes:
+        type: string
+        default: "270"
+      legs:
+        type: string
+        default: "1"
+      save_every_min:
+        type: string
+        default: "10"
+      lr:
+        type: string
+        default: "0.0001"
+      kl_beta:
+        type: string
+        default: "0.02"
 
 permissions:
   contents: write

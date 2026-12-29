@@ -1,0 +1,89 @@
+name: M0.1 CoT SFT -> RL anti-hallucination cloud chain
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "watch=wait for CoT run then launch RL; check=one-shot gate check"
+        type: string
+        default: "watch"
+  schedule:
+    # UTC 17:00-20:59 = CST 01:00-04:59 (fallback if the watcher job is interrupted)
+    - cron: "*/15 17-20 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: m01-cot-rl-cloud-chain
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  COT_RUN_ID: "52530280198"
+  COT_RELEASE: "nla-m01-pilot-cot"
+  RL_RELEASE: "nla-m01-pilot-rl"
+
+jobs:
+  gate:
+    name: wait-for-cot-and-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 400
+    outputs:
+      ready: ${{ steps.decide.outputs.ready }}
+    steps:
+      - name: Wait for CoT SFT run (watch mode)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'watch' }}
+        run: |
+          for i in $(seq 1 360); do
+            ST=$(gh run view "$COT_RUN_ID" -R "${{ github.repository }}" \
+              --json status,conclusion --jq '.status+"/"+(.conclusion // "")')
+            echo "[$i] CoT run $COT_RUN_ID: $ST"
+            case "$ST" in
+              completed/*) break ;;
+            esac
+            sleep 60
+          done
+
+      - name: Decide whether to launch RL (idempotent)
+        id: decide
+        run: |
+          REPO="${{ github.repository }}"
+          ST=$(gh run view "$COT_RUN_ID" -R "$REPO" \
+            --json status,conclusion --jq '.status+"/"+(.conclusion // "")')
+          echo "CoT run status: $ST"
+          if [ "$ST" != "completed/success" ]; then
+            echo "CoT SFT not successful yet; skip."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! gh release view "$COT_RELEASE" -R "$REPO" --json assets \
+                --jq '.assets[].name' | grep -qx "m01_eval_v3_cot.json"; then
+            echo "CoT v3 eval asset missing; skip."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          COT_CREATED=$(gh run view "$COT_RUN_ID" -R "$REPO" --json createdAt --jq .createdAt)
+          RL_COUNT=$(gh run list -R "$REPO" --workflow m01-rl.yml --limit 50 \
+            --json createdAt --jq --arg t "$COT_CREATED" '[.[] | select(.createdAt > $t)] | length')
+          if [ "$RL_COUNT" -gt 0 ]; then
+            echo "RL already launched after CoT started ($RL_COUNT run(s)); skip."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+  launch-rl:
+    name: launch-rl-anti-hallucination
+    needs: gate
+    if: ${{ needs.gate.outputs.ready == 'true' }}
+    uses: ./.github/workflows/m01-rl.yml
+    secrets: inherit
+    with:
+      base_release: nla-m01-pilot-cot
+      release_tag: nla-m01-pilot-rl
+      train_minutes: "270"
+      legs: "1"
+      save_every_min: "10"
+      lr: "0.0001"
+      kl_beta: "0.02"
