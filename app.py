@@ -1953,7 +1953,7 @@ def _run_m01_pipeline(question: str, sess, tok, say, usage_dict):
             ctx = ctx[-470:]
 
     # Turn 0: stream code live into a visible Python card
-    say({"type": "round_start", "round": 1, "label": "Attempt 1 · AI 编写 Python / SymPy 代码"})
+    say({"type": "round_start", "round": 1, "label": "编写 Python / SymPy 代码"})
     say({"type": "stage", "round": 1, "stage": "thinking", "label": "AI 正在编写 Python 代码…"})
     say({"type": "code_start", "round": 1, "turn": 0})
     g, txt = _m01_generate_tokens(sess, tok, ctx, 192, on_piece=lambda s: say({"type": "delta", "round": 1, "text": s}))
@@ -1970,7 +1970,7 @@ def _run_m01_pipeline(question: str, sess, tok, say, usage_dict):
         tot_gen_tok += len(g1)
         code1 = _m01_extract_code(t1)
         if code1 is not None:
-            lbl2 = "Attempt 2 · 根据报错修正 Python 代码" if not last_ok else "Attempt 2 · 补充代码计算"
+            lbl2 = "根据报错修正 Python 代码" if not last_ok else "补充代码计算"
             say({"type": "round_start", "round": 2, "label": lbl2})
             say({"type": "code_start", "round": 2, "turn": 1})
             say({"type": "delta", "round": 2, "text": t1})
@@ -2673,7 +2673,7 @@ def run_inference(question: str, mode: str = "v2", emit=None):
         nonlocal tot_prompt_tok, tot_gen_tok
         attempts, verdicts, feedbacks, fields_list = [], [], [], []
         r1 = round_base + 1
-        l1 = f"{label_prefix}Attempt 1 · 条件抽取与校验"
+        l1 = f"{label_prefix}条件抽取与校验"
         say({"type": "round_start", "round": r1, "label": l1})
         say({"type": "stage", "round": r1, "stage": "thinking", "label": "Round 1 · 模型正在列出条件与表达式…"})
         a1, p1, g1 = gen(round1_prompt(q_text, extra_context),
@@ -2702,7 +2702,7 @@ def run_inference(question: str, mode: str = "v2", emit=None):
 
         if mode != "single" and v1["verdict"] != "PASS":
             r2 = round_base + 2
-            l2 = f"{label_prefix}Attempt 2 · 根据工具反馈自我纠错"
+            l2 = f"{label_prefix}根据工具反馈自我纠错"
             say({"type": "round_start", "round": r2, "label": l2})
             say({"type": "stage", "round": r2, "stage": "thinking", "label": "Round 2 · 根据校验器反馈重写条件与表达式…"})
             c1_txt, c1_fb = _compact_r1_for_round2(v1)
@@ -2891,13 +2891,18 @@ details.tool-call summary::-webkit-details-marker{display:none}
 details.tool-call summary .calc-ico{display:inline-flex;align-items:center;color:#8b97ab}
 details.tool-call summary .chev{margin-left:2px;font-size:11px;color:#5d6d88;transition:.15s}
 .ai-code-wrap{margin:6px 0 4px}
-.ai-code-box{border:1px solid #263656;border-radius:10px;background:#0b111d;overflow:hidden;margin-bottom:6px}
-.ai-code-head{display:flex;align-items:center;gap:8px;padding:7px 11px;border-bottom:1px solid #1d2a44;background:#101827;font-size:12px;color:#c7d4ea}
-.ai-code-tag{font-size:10px;font-weight:700;letter-spacing:.06em;padding:2px 6px;border-radius:5px;background:#1e3a5f;color:#7dd3fc;font-family:ui-monospace,Menlo,monospace}
-.ai-code-title{font-weight:600}
-.ai-code-st{margin-left:auto;font-size:11.5px;color:#93c5fd}
+details.ai-code-box{border:1px solid #263656;border-radius:10px;background:#0b111d;overflow:hidden;margin-bottom:6px}
+details.ai-code-box summary.ai-code-head{display:flex;align-items:center;gap:6px;padding:7px 11px;background:#101827;font-size:12px;color:#c7d4ea;cursor:pointer;list-style:none;user-select:none}
+details.ai-code-box summary.ai-code-head::-webkit-details-marker{display:none}
+details.ai-code-box summary.ai-code-head:hover{color:#e8f1ff}
+details.ai-code-box[open] summary.ai-code-head{border-bottom:1px solid #1d2a44}
+.ai-code-ico{display:inline-flex;align-items:center;color:#7dd3fc}
+.ai-code-lang{font-weight:600;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.ai-code-st{display:inline-flex;align-items:center;margin-left:1px;font-size:12px;line-height:1;color:#93c5fd}
 .ai-code-st.ok{color:#4ade80}
 .ai-code-st.err{color:#f87171}
+details.ai-code-box summary.ai-code-head .chev{margin-left:auto;font-size:11px;color:#5d6d88;transition:.15s}
+details.ai-code-box[open] summary.ai-code-head .chev{transform:rotate(90deg)}
 .ai-code-pre{margin:0;padding:11px 13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.6;color:#e2e8f0;overflow-x:auto;white-space:pre}
 .ai-code-out{border-top:1px solid #1d2a44;padding:8px 12px;background:#0d1622}
 .ai-code-out.ok{background:rgba(16,185,129,.07)}
@@ -3013,6 +3018,9 @@ html[data-theme="light"] details.tool-call summary{color:#667085}
 html[data-theme="light"] details.tool-call summary:hover{color:#1f2937}
 html[data-theme="light"] .ai-code-box{border-color:#d5dce8;background:#f8fafc}
 html[data-theme="light"] .ai-code-head{background:#f1f5f9;border-color:#e2e8f2;color:#1f2937}
+html[data-theme="light"] .ai-code-ico{color:#2563eb}
+html[data-theme="light"] .ai-code-st.ok{color:#16a34a}
+html[data-theme="light"] .ai-code-st.err{color:#dc2626}
 html[data-theme="light"] .ai-code-pre{color:#0f172a}
 html[data-theme="light"] .ai-code-out{border-color:#e2e8f2;background:#ffffff}
 html[data-theme="light"] .ai-code-out.ok{background:#f0fdf4}
@@ -3334,6 +3342,9 @@ function fmtDur(ms){
 const PIN_ICON='<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 7 3 3H7l3-3-1-7z"/></svg>';
 const CALC_ICON='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2.5" width="14" height="19" rx="2"/><path d="M8.5 6.5h7"/><path d="M8.5 11h.01"/><path d="M12 11h.01"/><path d="M15.5 11h.01"/><path d="M8.5 14.5h.01"/><path d="M12 14.5h.01"/><path d="M15.5 14.5h.01"/><path d="M8.5 18h3"/></svg>';
 const BRAIN_ICON='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/><path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/><path d="M3.477 10.896a4 4 0 0 1 .585-.396"/><path d="M19.938 10.5a4 4 0 0 1 .585.396"/><path d="M6 18a4 4 0 0 1-1.967-.516"/><path d="M19.967 17.484A4 4 0 0 1 18 18"/></svg>';
+const CODE_ICON='<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5"/><path d="M16 7l5 5-5 5"/><path d="M13.5 4.5l-3 15"/></svg>';
+const CHECK_ICON='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12.5l4.5 4.5L19.5 7"/></svg>';
+const CROSS_ICON='<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>';
 
 function togglePinSession(id,ev){
   if(ev)ev.stopPropagation();
@@ -3428,11 +3439,11 @@ function addAssistantCard(){
     r=r||lastRound||1; lastRound=r;
     if(!rounds[r]){
       const div=document.createElement("div"); div.className="attempt";
-      div.innerHTML=`<div class="att-head"><span class="att-title">Attempt ${r}</span><span class="spacer" style="flex:1"></span><span class="att-badge badge"></span></div>
+      div.innerHTML=`<div class="att-head"><span class="att-badge badge"></span></div>
         <details class="think" open><summary><span class="brain-ico">${BRAIN_ICON}</span><span>Thinking</span><span class="chev">›</span></summary><div class="think-body"></div></details>
         <div class="ver-slot"></div>`;
       st.slot.appendChild(div);
-      rounds[r]={title:div.querySelector(".att-title"), badge:div.querySelector(".att-badge"),
+      rounds[r]={attHead:div.querySelector(".att-head"), badge:div.querySelector(".att-badge"),
                  body:div.querySelector(".think-body"), think:div.querySelector(".think"), ver:div.querySelector(".ver-slot"),
                  text:"", toolRow:null, toolExpr:""};
       rounds[r].think.open=thinkOpenPref();
@@ -3457,27 +3468,27 @@ function addAssistantCard(){
     R.codeBoxes=R.codeBoxes||{};
     if(R.codeBoxes[k]) return R.codeBoxes[k];
     const wrap=document.createElement("div"); wrap.className="ai-code-wrap";
-    wrap.innerHTML=`<div class="ai-code-box">
-      <div class="ai-code-head"><span class="ai-code-tag">PYTHON</span><span class="ai-code-title">${T("AI 编写的代码","AI-written code")}</span><span class="ai-code-st"></span></div>
+    wrap.innerHTML=`<details class="ai-code-box" open>
+      <summary class="ai-code-head"><span class="ai-code-ico">${CODE_ICON}</span><span class="ai-code-lang">Python</span><span class="ai-code-st"></span><span class="chev">›</span></summary>
       <pre class="ai-code-pre"></pre>
       <div class="ai-code-out" style="display:none"></div>
-    </div>`;
+    </details>`;
     R.ver.appendChild(wrap);
-    const rec={wrap, pre:wrap.querySelector(".ai-code-pre"), out:wrap.querySelector(".ai-code-out"), st:wrap.querySelector(".ai-code-st"), raw:""};
+    const rec={wrap, box:wrap.querySelector(".ai-code-box"), pre:wrap.querySelector(".ai-code-pre"), out:wrap.querySelector(".ai-code-out"), st:wrap.querySelector(".ai-code-st"), raw:""};
     R.codeBoxes[k]=rec;
     return rec;
   }
 
   function apply(ev,persist){
     if(ev.type==="round_start"){
-      lastRound=ev.round; const R=ensureRound(ev.round);
-      R.title.textContent=ev.label||("Attempt "+ev.round);
-      st.st.textContent=ev.label||("Attempt "+ev.round);
+      lastRound=ev.round; ensureRound(ev.round);
+      st.st.textContent=ev.label||"";
     }else if(ev.type==="code_start"){
       const R=ensureRound(ev.round||1);
+      if(R.attHead) R.attHead.style.display="none";
       const cb=ensureCodeBox(R,ev.turn||0);
       cb.raw=""; cb.pre.textContent=""; cb.out.style.display="none";
-      cb.st.textContent=T("编写中…","Writing…"); cb.st.className="ai-code-st";
+      cb.st.innerHTML=""; cb.st.className="ai-code-st";
       R.activeCode=cb;
       R.think.classList.remove("typing"); R.think.style.display="none";
       st.st.textContent=T("AI 正在编写 Python 代码…","AI is writing Python code…");
@@ -3486,15 +3497,14 @@ function addAssistantCard(){
       R.activeCode=null;
       const cb=ensureCodeBox(R,ev.turn||0);
       cb.pre.textContent=ev.code||cleanCodePreview(cb.raw);
-      cb.st.textContent=ev.ok?T("✓ 运行成功","✓ Executed"):T("✕ 运行报错","✕ Error");
+      cb.st.innerHTML=ev.ok?CHECK_ICON:CROSS_ICON;
       cb.st.className="ai-code-st "+(ev.ok?"ok":"err");
       cb.out.style.display="block";
       cb.out.className="ai-code-out "+(ev.ok?"ok":"err");
-      cb.out.innerHTML=`<div class="ai-code-out-label">${esc(T("Python / SymPy 运行结果","Python / SymPy output"))}</div><pre class="ai-code-out-pre"></pre>`;
+      cb.out.innerHTML=`<div class="ai-code-out-label">output</div><pre class="ai-code-out-pre"></pre>`;
       cb.out.querySelector(".ai-code-out-pre").textContent=ev.feedback||"";
       R.think.classList.remove("typing");
       if(!(R.text||"").trim()) R.think.style.display="none";
-      R.badge.textContent=ev.ok?T("已运行","OK"):T("待修正","Retry");
       st.st.textContent=ev.ok?T("代码运行成功，正在整理答案…","Code ran successfully, preparing answer…"):T("代码报错，尝试自动修正…","Code failed, auto-correcting…");
     }else if(ev.type==="stage"){
       st.st.textContent=ev.label||ev.stage;
@@ -3551,7 +3561,6 @@ function addAssistantCard(){
     let badges="";
     if(ev.self_corrected) badges+=`<span class="badge ok">Self-corrected</span>`;
     const failed=ev.answer==null;
-    if(ev.source==="python_sympy" && !failed) badges+=`<span class="badge ok">Python + SymPy</span>`;
     let main=ev.answer!=null?esc(ev.answer):(ev.source==="python_sympy"?"未能得出有效数值答案":"未能得出数值结果（算式无法计算）");
     let extra="";
     if(ev.answer==null && ev.source==="python_sympy"){
@@ -3562,7 +3571,7 @@ function addAssistantCard(){
       const note=ev.source==="multi_part"?"部分小问未通过完整校验，结果供参考":(ev.source==="calculator_expression"?"计算器算式结果（条件或逆运算未全过校验，供参考）":"模型参考值（未通过校验，可能有误）");
       extra+=`<div style="font-size:11.5px;color:#8b97ab;margin-top:6px;font-weight:400">${note}</div>`;
     }
-    st.fw.innerHTML=`<div class="final-label"><span>FINAL ANSWER</span>${badges}</div><div class="final${failed?" failed":""}">${main}${extra}</div>`;
+    st.fw.innerHTML=`<div class="final-label"><span>output</span>${badges}</div><div class="final${failed?" failed":""}">${main}${extra}</div>`;
     if(ev.usage){
       st.meta.style.display="block";
       const mName=ev.usage.model_label||ev.usage.model||"";
