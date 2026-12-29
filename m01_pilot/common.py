@@ -171,7 +171,8 @@ def extract_final_answer_text(text: str) -> str:
     for marker in ("答：", "答:", "答案：", "答案:"):
         idx = t.rfind(marker)
         if idx >= 0:
-            return t[idx + len(marker):].splitlines()[0].strip()
+            rest = [ln.strip() for ln in t[idx + len(marker):].splitlines() if ln.strip()]
+            return rest[0] if rest else ""
     lines = [ln.strip() for ln in t.splitlines() if ln.strip()]
     return lines[-1] if lines else ""
 
