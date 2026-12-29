@@ -113,6 +113,16 @@ def run_tool_episode(model, tok, question: str, max_new_code: int = 192, max_new
     }
 
 
+def coarse_domain(d: str) -> str:
+    if d == "eq" or d.startswith("quad"):
+        return "eq"
+    if d.startswith("frac"):
+        return "frac"
+    if d.startswith("enum"):
+        return "enum"
+    return d
+
+
 def run_eval(ckpt_path: str, tokenizer_path: str, test_json: str, out_path: str, per_cell: int = 25, threads: int = 4):
     torch.set_num_threads(threads)
     tok = Tokenizer.from_file(tokenizer_path)
@@ -126,12 +136,31 @@ def run_eval(ckpt_path: str, tokenizer_path: str, test_json: str, out_path: str,
     with open(test_json, "r", encoding="utf-8") as f:
         all_prompts = json.load(f)
 
-    # Select paired subset per (split, domain)
+    # Select paired subset per (split, coarse domain), stratified across fine subdomains
+    # (test_prompts uses fine names like eq/quad, frac_work/frac_meet/frac_price, enum_legs/...)
+    sub_pools = {}
+    for x in all_prompts:
+        k = (x["split"], coarse_domain(x["domain"]), x["domain"])
+        sub_pools.setdefault(k, []).append(x)
+
     selected = []
     for split in ("indist", "heldout"):
-        for domain in ("eq", "frac", "enum"):
-            pool = [x for x in all_prompts if x["split"] == split and x["domain"] == domain]
-            selected.extend(pool[:per_cell])
+        for cdom in ("eq", "frac", "enum"):
+            fine_keys = sorted(k[2] for k in sub_pools if k[0] == split and k[1] == cdom)
+            idx_map = {fk: 0 for fk in fine_keys}
+            picked = []
+            while len(picked) < per_cell and fine_keys:
+                progressed = False
+                for fk in fine_keys:
+                    i = idx_map[fk]
+                    arr = sub_pools[(split, cdom, fk)]
+                    if i < len(arr) and len(picked) < per_cell:
+                        picked.append(arr[i])
+                        idx_map[fk] = i + 1
+                        progressed = True
+                if not progressed:
+                    break
+            selected.extend(picked)
 
     cells = {}
     samples = []
@@ -149,6 +178,7 @@ def run_eval(ckpt_path: str, tokenizer_path: str, test_json: str, out_path: str,
                 "foreign_sum": 0.0, "foreign_n": 0,
                 "by_domain": {},
             }
+            cell_sample_count = 0
             for idx, item in enumerate(items):
                 q, gold = item["question"], item["gold"]
                 if mode == "direct":
@@ -186,7 +216,9 @@ def run_eval(ckpt_path: str, tokenizer_path: str, test_json: str, out_path: str,
                 d_st["correct"] += int(r["correct"])
                 d_st["exec_ok"] += int(r["exec_ok_any"])
 
-                if len(samples) < 48 and (mode == "tool" or idx < 10):
+                sample_cap = 16 if mode == "tool" else 4
+                if cell_sample_count < sample_cap:
+                    cell_sample_count += 1
                     samples.append({
                         "cell": key, "domain": item["domain"], "split": split,
                         "question": q, "gold": gold, "final_text": r["final_text"],
@@ -214,6 +246,20 @@ def run_eval(ckpt_path: str, tokenizer_path: str, test_json: str, out_path: str,
                     }
                     for d, v in st["by_domain"].items()
                 },
+            }
+            c_agg = {}
+            for d_name, dv in st["by_domain"].items():
+                ca = c_agg.setdefault(coarse_domain(d_name), {"n": 0, "correct": 0, "exec_ok": 0})
+                ca["n"] += dv["n"]
+                ca["correct"] += dv["correct"]
+                ca["exec_ok"] += dv["exec_ok"]
+            summary["by_coarse_domain"] = {
+                cd: {
+                    "n": cv["n"],
+                    "answer_acc": round(cv["correct"] / max(1, cv["n"]), 4),
+                    "exec_ok_rate": round(cv["exec_ok"] / max(1, cv["n"]), 4) if mode == "tool" else None,
+                }
+                for cd, cv in c_agg.items()
             }
             cells[key] = summary
             print(f"[eval] CELL {key}: {json.dumps(summary, ensure_ascii=False)}", flush=True)

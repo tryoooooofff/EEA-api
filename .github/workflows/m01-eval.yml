@@ -1,0 +1,75 @@
+name: M0.1 pilot eval-only (fixed domain labels)
+
+on:
+  workflow_dispatch:
+    inputs:
+      per_cell:
+        description: "Prompts per coarse domain (eq/frac/enum) per cell"
+        default: "25"
+      upload_release:
+        description: "Overwrite m01_eval.json on release nla-m01-pilot"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_TAG: nla-m01-pilot
+  TOKENIZERS_PARALLELISM: "false"
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install eval dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "tokenizers==0.21.4" "sympy==1.13.1" numpy
+
+      - name: Download current model weights and test prompts from Release
+        run: |
+          mkdir -p /tmp/m01dl
+          gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
+            -p m01_latest_pointer.json -p tokenizer.json -p test_prompts.json \
+            -D /tmp/m01dl --clobber
+          MODEL_ASSET=$(python3 -c 'import json; print(json.load(open("/tmp/m01dl/m01_latest_pointer.json"))["model_asset"])')
+          echo "Using model asset: $MODEL_ASSET"
+          gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
+            -p "$MODEL_ASSET" -D /tmp/m01dl/model_w --clobber
+          cp "/tmp/m01dl/model_w/$MODEL_ASSET" /tmp/m01dl/m01_model_latest.pt
+          ls -lh /tmp/m01dl/m01_model_latest.pt
+
+      - name: Run paired eval across all 3 coarse domains
+        run: |
+          python -u -m m01_pilot.eval_math \
+            --ckpt /tmp/m01dl/m01_model_latest.pt \
+            --tokenizer /tmp/m01dl/tokenizer.json \
+            --test_json /tmp/m01dl/test_prompts.json \
+            --out /tmp/m01eval/m01_eval.json \
+            --per_cell "${{ inputs.per_cell }}" --threads 4
+
+      - name: Upload eval results to Release and artifact
+        env:
+          UP_REL: ${{ inputs.upload_release }}
+        run: |
+          if [ "$UP_REL" = "true" ]; then
+            gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" /tmp/m01eval/m01_eval.json --clobber
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m01-eval-all-domains
+          path: /tmp/m01eval/m01_eval.json
