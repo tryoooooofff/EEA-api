@@ -2134,7 +2134,7 @@ def _load_model(mid: str):
         path = ensure_model_file(mcfg)
         tpath = os.path.join(MODEL_DIR, mcfg.get("tokenizer_file") or "m01_tokenizer.json")
         tpath = _ensure_url_file(mcfg.get("tokenizer_url") or (
-            "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot/tokenizer.json"), tpath, min_size=100000)
+            "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-v2/tokenizer.json"), tpath, min_size=100000)
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = 1
         opts.inter_op_num_threads = 1

@@ -301,7 +301,7 @@ def main():
     p.add_argument("--threads", type=int, default=4)
     p.add_argument("--resume", default="auto", help="auto | never | path to checkpoint .pt")
     p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
-    p.add_argument("--release_tag", default="nla-m01-pilot")
+    p.add_argument("--release_tag", default="nla-m01-pilot-v2")
     p.add_argument("--upload", type=int, default=1 if os.environ.get("GITHUB_ACTIONS") == "true" else 0)
     args = p.parse_args()
 
