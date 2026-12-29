@@ -31,6 +31,14 @@ on:
         description: "SFT 学习率"
         type: string
         default: "0.0006"
+      fresh:
+        description: "1=从 base_release 最新权重开始新的 SFT；0=从本 release_tag 最新 CoT checkpoint 续训"
+        type: string
+        default: "1"
+      sched_total_min:
+        description: "可选：cosine 总周期分钟数（续训时填累计总时长；留空=train_minutes*legs）"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -65,6 +73,8 @@ jobs:
       SAVE_MIN: ${{ inputs.save_every_min }}
       DATA_TOKENS: ${{ inputs.data_tokens }}
       SFT_LR: ${{ inputs.lr }}
+      FRESH: ${{ inputs.fresh }}
+      SCHED_TOTAL: ${{ inputs.sched_total_min }}
     steps:
       - uses: actions/checkout@v4
 
@@ -90,7 +100,7 @@ jobs:
         run: |
           mkdir -p /tmp/m01cot
           LEG="${{ matrix.leg }}"
-          if [ "$LEG" = "1" ]; then
+          if [ "$LEG" = "1" ] && [ "$FRESH" = "1" ]; then
             echo "Generating CoT SFT dataset ($DATA_TOKENS tokens) with v2 tokenizer..."
             gh release download "$BASE_RELEASE" -R "${{ github.repository }}" \
               -p tokenizer.json -D /tmp/m01cot --clobber
@@ -110,8 +120,8 @@ jobs:
             ls -lh /tmp/m01cot
           fi
 
-      - name: Prepare base checkpoint (leg 1)
-        if: ${{ matrix.leg == 1 }}
+      - name: Prepare base checkpoint (leg 1, fresh)
+        if: ${{ matrix.leg == 1 && inputs.fresh == '1' }}
         run: |
           mkdir -p /tmp/base
           gh release download "$BASE_RELEASE" -R "${{ github.repository }}" \
@@ -124,12 +134,16 @@ jobs:
 
       - name: Train CoT leg (10-minute checkpoint sync)
         run: |
-          if [ "${{ matrix.leg }}" = "1" ]; then
+          if [ "${{ matrix.leg }}" = "1" ] && [ "$FRESH" = "1" ]; then
             RESUME_ARGS="--resume $BASE_CKPT --sft_reset 1"
           else
             RESUME_ARGS="--resume auto --sft_reset 0"
           fi
-          SCHED_MIN=$(python3 -c "print(float('$TRAIN_MIN') * float('$LEGS_COUNT'))")
+          if [ -n "$SCHED_TOTAL" ]; then
+            SCHED_MIN="$SCHED_TOTAL"
+          else
+            SCHED_MIN=$(python3 -c "print(float('$TRAIN_MIN') * float('$LEGS_COUNT'))")
+          fi
           echo "Resume: $RESUME_ARGS | LR=$SFT_LR | horizon=$SCHED_MIN min"
           python -u -m m01_pilot.train \
             --data_dir /tmp/m01cot --out_dir /tmp/m01cotout \
