@@ -1,0 +1,198 @@
+name: NLA-M0.1-flash-preview CoT SFT (20M CPU)
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_release:
+        description: "预训练权重所在的 Release（取其 m01_latest_pointer.json 指向的 checkpoint 作为 SFT 初始权重）"
+        type: string
+        default: "nla-m01-pilot-v2"
+      release_tag:
+        description: "CoT SFT 产物 Release tag"
+        type: string
+        default: "nla-m01-pilot-cot"
+      train_minutes:
+        description: "每一段训练多少分钟"
+        type: string
+        default: "270"
+      legs:
+        description: "接力段数（1 / 2 / 3）"
+        type: string
+        default: "1"
+      save_every_min:
+        description: "checkpoint 上传间隔分钟"
+        type: string
+        default: "10"
+      data_tokens:
+        description: "CoT 题库目标 token 数"
+        type: string
+        default: "40000000"
+      lr:
+        description: "SFT 学习率"
+        type: string
+        default: "0.0006"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nla-m01-cot-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
+  BASE_RELEASE: ${{ inputs.base_release }}
+  TOKENIZERS_PARALLELISM: "false"
+
+jobs:
+  train:
+    name: cot-leg-${{ matrix.leg }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        leg: ${{ fromJSON(inputs.legs == '1' && '[1]' || inputs.legs == '2' && '[1,2]' || '[1,2,3]') }}
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+      PYTHONUNBUFFERED: "1"
+      LEGS_COUNT: ${{ inputs.legs }}
+      TRAIN_MIN: ${{ inputs.train_minutes }}
+      SAVE_MIN: ${{ inputs.save_every_min }}
+      DATA_TOKENS: ${{ inputs.data_tokens }}
+      SFT_LR: ${{ inputs.lr }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CPU training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "tokenizers==0.21.4" "sympy==1.13.1" numpy
+
+      - name: Check runner & ensure Release exists
+        run: |
+          nproc && free -h || true
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" >/dev/null 2>&1 || \
+            gh release create "$RELEASE_TAG" -R "${{ github.repository }}" \
+              --title "NLA-M0.1-flash-preview CoT SFT (20M CPU)" \
+              --notes "CoT SFT checkpoints/eval for NLA-M0.1-flash-preview (short '思路:' before code)."
+
+      - name: Prepare CoT dataset (reuse v2 tokenizer)
+        run: |
+          mkdir -p /tmp/m01cot
+          LEG="${{ matrix.leg }}"
+          if [ "$LEG" = "1" ]; then
+            echo "Generating CoT SFT dataset ($DATA_TOKENS tokens) with v2 tokenizer..."
+            gh release download "$BASE_RELEASE" -R "${{ github.repository }}" \
+              -p tokenizer.json -D /tmp/m01cot --clobber
+            python -u -m m01_pilot.gen_cot --out_dir /tmp/m01cot \
+              --tokenizer_path /tmp/m01cot/tokenizer.json \
+              --target_tokens "$DATA_TOKENS" --workers 4
+            gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+              /tmp/m01cot/train_ids.bin /tmp/m01cot/train_mask.bin \
+              /tmp/m01cot/tokenizer.json /tmp/m01cot/cot_samples.json --clobber
+            gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+              /tmp/m01cot/data_manifest.json --clobber
+          else
+            echo "Downloading CoT dataset from Release $RELEASE_TAG..."
+            gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
+              -p train_ids.bin -p train_mask.bin -p tokenizer.json -p data_manifest.json \
+              -D /tmp/m01cot --clobber
+            ls -lh /tmp/m01cot
+          fi
+
+      - name: Prepare base checkpoint (leg 1)
+        if: ${{ matrix.leg == 1 }}
+        run: |
+          mkdir -p /tmp/base
+          gh release download "$BASE_RELEASE" -R "${{ github.repository }}" \
+            -p m01_latest_pointer.json -D /tmp/base --clobber
+          CKPT=$(python3 -c 'import json; print(json.load(open("/tmp/base/m01_latest_pointer.json"))["ckpt_asset"])')
+          echo "Base checkpoint: $CKPT"
+          gh release download "$BASE_RELEASE" -R "${{ github.repository }}" \
+            -p "$CKPT" -D /tmp/base --clobber
+          echo "BASE_CKPT=/tmp/base/$CKPT" >> "$GITHUB_ENV"
+
+      - name: Train CoT leg (10-minute checkpoint sync)
+        run: |
+          if [ "${{ matrix.leg }}" = "1" ]; then
+            RESUME_ARGS="--resume $BASE_CKPT --sft_reset 1"
+          else
+            RESUME_ARGS="--resume auto --sft_reset 0"
+          fi
+          SCHED_MIN=$(python3 -c "print(float('$TRAIN_MIN') * float('$LEGS_COUNT'))")
+          echo "Resume: $RESUME_ARGS | LR=$SFT_LR | horizon=$SCHED_MIN min"
+          python -u -m m01_pilot.train \
+            --data_dir /tmp/m01cot --out_dir /tmp/m01cotout \
+            --train_minutes "$TRAIN_MIN" --schedule_total_min "$SCHED_MIN" \
+            --save_every_min "$SAVE_MIN" --micro_batch 8 --lr "$SFT_LR" --threads 4 \
+            $RESUME_ARGS --repo "${{ github.repository }}" --release_tag "$RELEASE_TAG" --upload 1
+
+      - name: Sync final live metrics summary to Release
+        if: ${{ !cancelled() }}
+        run: |
+          for f in live_metrics.json train_history.jsonl; do
+            if [ -f "/tmp/m01cotout/$f" ]; then
+              gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" "/tmp/m01cotout/$f" --clobber || true
+            fi
+          done
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" --json assets --jq '.assets[] | [.name, .size] | @tsv' || true
+
+  publish:
+    name: export-cot-onnx
+    needs: [train]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      OMP_NUM_THREADS: "4"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install export dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "tokenizers==0.21.4" "sympy==1.13.1" numpy onnx onnxruntime
+
+      - name: Download latest CoT checkpoint and tokenizer
+        run: |
+          mkdir -p /tmp/cotdl /tmp/cotfinal
+          gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
+            -p m01_latest_pointer.json -p tokenizer.json -p live_metrics.json \
+            -D /tmp/cotdl --clobber
+          MODEL_ASSET=$(python3 -c 'import json; print(json.load(open("/tmp/cotdl/m01_latest_pointer.json"))["model_asset"])')
+          echo "Model asset: $MODEL_ASSET"
+          gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
+            -p "$MODEL_ASSET" -D /tmp/cotdl/model_w --clobber
+          cp "/tmp/cotdl/model_w/$MODEL_ASSET" /tmp/cotdl/m01_model_latest.pt
+          ls -lh /tmp/cotdl/m01_model_latest.pt
+
+      - name: Export ONNX (fp32 + int8)
+        run: |
+          python -u -m m01_pilot.export_onnx \
+            --ckpt /tmp/cotdl/m01_model_latest.pt --tokenizer /tmp/cotdl/tokenizer.json \
+            --out_dir /tmp/cotfinal
+
+      - name: Upload CoT deliverables to Release
+        run: |
+          gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+            /tmp/cotfinal/m01_model_fp32.onnx /tmp/cotfinal/m01_model_int8.onnx \
+            /tmp/cotfinal/m01_export_summary.json /tmp/cotfinal/tokenizer.json \
+            /tmp/cotdl/live_metrics.json --clobber
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" --json assets --jq '.assets[] | [.name, .size] | @tsv'

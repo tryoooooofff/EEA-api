@@ -216,8 +216,8 @@ class BlockLoader:
     def __init__(self, data_dir: str, seq_len: int, micro_batch: int):
         with open(Path(data_dir) / "data_manifest.json", "r", encoding="utf-8") as f:
             self.manifest = json.load(f)
-        if self.manifest.get("data_version") != DATA_VERSION:
-            raise RuntimeError(f"Data version mismatch: {self.manifest.get('data_version')} != {DATA_VERSION}")
+        if self.manifest.get("data_version") not in (DATA_VERSION, "m01-cot-v1"):
+            raise RuntimeError(f"Data version mismatch: {self.manifest.get('data_version')} not in ({DATA_VERSION}, m01-cot-v1)")
         num_blocks = int(self.manifest["num_blocks"])
         self.seq_len = seq_len
         self.ids = np.memmap(Path(data_dir) / "train_ids.bin", dtype=np.uint16, mode="r").reshape(-1, seq_len)
@@ -303,6 +303,8 @@ def main():
     p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     p.add_argument("--release_tag", default="nla-m01-pilot-v2")
     p.add_argument("--upload", type=int, default=1 if os.environ.get("GITHUB_ACTIONS") == "true" else 0)
+    p.add_argument("--sft_reset", type=int, default=0,
+                   help="1 = SFT mode: load only model weights from checkpoint, reset optimizer/step/LR clock for a fresh cosine schedule")
     args = p.parse_args()
 
     torch.set_num_threads(args.threads)
@@ -361,20 +363,27 @@ def main():
         ck = torch.load(resume_source, map_location="cpu", weights_only=False)
         if ck["model_config"]["vocab_size"] == cfg.vocab_size:
             model.load_state_dict(ck["model_state_dict"], strict=True)
-            opt.load_state_dict(ck["optimizer_state_dict"])
-            step = int(ck["step"])
-            tokens_seen = int(ck["tokens_seen"])
-            elapsed_train_sec = float(ck["elapsed_train_sec"])
-            if "perm" in ck and ck["perm"] is not None and len(ck["perm"]) == loader.n_train:
-                perm = ck["perm"].long()
-            cursor = int(ck["cursor"]) % loader.n_train
-            try:
-                random.setstate(ck["py_rng"])
-                np.random.set_state(ck["np_rng"])
-                torch.set_rng_state(ck["torch_rng"])
-            except Exception as e:
-                print(f"[resume] RNG restore warning (non-fatal): {e}", flush=True)
-            print(f"[resume] Resumed at step={step}, tokens={tokens_seen:,}, elapsed_train_min={elapsed_train_sec/60:.1f}", flush=True)
+            if args.sft_reset:
+                # SFT: keep weights only; fresh optimizer, step counter and LR schedule clock
+                step = 0
+                tokens_seen = 0
+                elapsed_train_sec = 0.0
+                print(f"[resume] SFT mode: loaded weights from step={int(ck.get('step', 0))}, reset optimizer/step/LR clock", flush=True)
+            else:
+                opt.load_state_dict(ck["optimizer_state_dict"])
+                step = int(ck["step"])
+                tokens_seen = int(ck["tokens_seen"])
+                elapsed_train_sec = float(ck["elapsed_train_sec"])
+                if "perm" in ck and ck["perm"] is not None and len(ck["perm"]) == loader.n_train:
+                    perm = ck["perm"].long()
+                cursor = int(ck["cursor"]) % loader.n_train
+                try:
+                    random.setstate(ck["py_rng"])
+                    np.random.set_state(ck["np_rng"])
+                    torch.set_rng_state(ck["torch_rng"])
+                except Exception as e:
+                    print(f"[resume] RNG restore warning (non-fatal): {e}", flush=True)
+                print(f"[resume] Resumed at step={step}, tokens={tokens_seen:,}, elapsed_train_min={elapsed_train_sec/60:.1f}", flush=True)
         else:
             print("[resume] Vocab size mismatch in checkpoint, starting fresh instead.", flush=True)
             resume_source = None
