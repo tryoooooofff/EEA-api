@@ -3394,6 +3394,10 @@ textarea{width:100%;background:transparent;border:0;color:var(--text);font-famil
 .send-arrow:hover{background:#244ec7;border-color:#244ec7}
 .send-arrow:active{transform:translateY(0) scale(.96)}
 .send-arrow:disabled{opacity:.45;cursor:not-allowed}
+.stop-circle{width:36px;height:36px;border-radius:50%;border:1px solid #e5484d;display:none;align-items:center;justify-content:center;background:#e5484d;color:#fff;flex-shrink:0;padding:0;cursor:pointer;transition:background .12s,transform .12s,opacity .15s}
+.stop-circle:hover{background:#c93a3f;border-color:#c93a3f}
+.stop-circle:active{transform:scale(.94)}
+.stop-square{width:11px;height:11px;border-radius:2.5px;background:#fff;display:block}
 .modal-mask{position:fixed;inset:0;background:rgba(4,7,12,.7);display:none;align-items:center;justify-content:center;z-index:50;padding:20px}
 .modal-mask.show{display:flex}
 .modal{width:min(440px,100%);background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:22px}
@@ -3550,13 +3554,13 @@ html[data-theme="light"] .klist{color:#475467}
       <textarea id="input" placeholder="输入数学题（方程、工程/分数、鸡兔同笼等，AI 会现场写 Python 代码并用 SymPy 求解，代码实时可见）…"></textarea>
       <div class="c-row">
         <div class="spacer"></div>
-        <button class="btn ghost sm" id="stopBtn" style="display:none">停止</button>
         <select id="modelSel" title="切换推理模型（切换时先释放旧模型内存）">
           <option value="m01-pilot">NLA-M0.1-flash-preview (20M)</option>
           <option value="95m-s9">NLA-v2.4-Pro (95M)</option>
           <option value="95m-v2">NLA-v2.3-Pro (95M)</option>
         </select>
         <button class="send-arrow" id="sendBtn" title="发送" aria-label="发送"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg></button>
+        <button class="stop-circle" id="stopBtn" title="停止生成" aria-label="停止生成" style="display:none"><span class="stop-square"></span></button>
       </div>
     </div>
   </footer>
@@ -4130,7 +4134,7 @@ async function send(){
   const card=addAssistantCard();
   card.startLive();
   scrollBottom();
-  $("sendBtn").style.display="none"; $("stopBtn").style.display="inline-block";
+  $("sendBtn").style.display="none"; $("stopBtn").style.display="inline-flex";
   ctrl=new AbortController();
   try{
     const r=await fetch("/v1/stream",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+key},body:JSON.stringify({question:q,mode:"v2",model_id:$("modelSel").value}),signal:ctrl.signal});
