@@ -80,9 +80,9 @@ MODEL_SWITCH_COOLDOWN = float(os.environ.get("MODEL_SWITCH_COOLDOWN", "3"))
 DEFAULT_MODEL_CATALOG = {
     "m01-pilot": {
         "label": "NLA-M0.1-flash-preview (20M)",
-        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-cot/m01_model_int8.onnx",
-        "file": "m01_cot_model_int8.onnx",
-        "tokenizer_url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-cot/tokenizer.json",
+        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-ah/m01_model_int8.onnx",
+        "file": "m01_ah_model_int8.onnx",
+        "tokenizer_url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-ah/tokenizer.json",
         "tokenizer_file": "m01_tokenizer.json",
         "profile": "m01",
         "m01_prompt_mode": os.environ.get("M01_TOOL_PROMPT_MODE", "tool"),
@@ -1922,6 +1922,19 @@ def _m01_extract_code(text: str):
 
 _M01_NUM_TOKEN = r"-?\d+(?:\.\d+)?(?:/-?\d+)?"
 _M01_NUM_ANS_RE = re.compile(rf"^\s*{_M01_NUM_TOKEN}(?:\s*[,，]\s*{_M01_NUM_TOKEN})*\s*\.?\s*$")
+_M01_REFUSE_RE = re.compile(
+    r"(无法|不能|难以|没法|不好|无从)(确定|计算|求出|判断|得出|解答|回答|算出|求得|求|解)"
+    r"|(条件|信息|数据|已知|题目)(不足|不够|不全|缺失|不充分|缺少|未给出|没有给出)"
+    r"|(缺少|缺乏|少了|没有给出|未给出)(条件|信息|数据|时间|速度|距离|高度|高|宽|长|面积|条件)"
+    r"|无解|不存在|没有实数|不成立|不能构成|无法构成|构不成|不确定|无法判断|无实数"
+    r"|cannot be (determined|calculated|found|solved|computed|answered)"
+    r"|can't be (determined|calculated|found|solved|computed|answered)"
+    r"|cannot (determine|calculate|find|solve|compute|answer)"
+    r"|not enough information|insufficient (information|data)|indeterminate|undetermined"
+    r"|impossible|no (real )?solution|no such|does not exist|not possible"
+    r"|more information (is )?(needed|required)|need more information|missing (information|data)",
+    re.IGNORECASE,
+)
 
 
 def _m01_valid_numeric_answer(ans) -> bool:
@@ -2442,6 +2455,14 @@ def _run_m01_pipeline(question: str, sess, tok, say, usage_dict, prompt_mode: st
         used_stdout_fallback = True
     if not _m01_valid_numeric_answer(ans):
         ans = None
+    is_refusal = False
+    refusal_text = ""
+    if ans is None and _M01_REFUSE_RE.search(final_text or ""):
+        is_refusal = True
+        m_ref = re.search(r"答\s*[:：]\s*([^\n]+)", final_text or "")
+        refusal_text = m_ref.group(1).strip() if m_ref else ""
+        if not refusal_text:
+            refusal_text = re.sub(r"^\s*思路\s*[:：][^\n]*\n?", "", (final_text or "").strip())[:200]
 
     if ans is None:
         verified = False
@@ -2452,7 +2473,7 @@ def _run_m01_pipeline(question: str, sess, tok, say, usage_dict, prompt_mode: st
     else:
         verified = None
 
-    say({"type": "final", "answer": ans, "verified": verified,
+    say({"type": "final", "answer": ans, "refusal": is_refusal, "refusal_text": refusal_text[:200], "verified": verified,
          "self_corrected": bool(ever_failed and last_ok), "rounds": len(tool_trace) or 1,
          "reason": None if ans is not None else "no_valid_numeric_answer",
          "answer_note": ("fallback_to_tool_stdout" if used_stdout_fallback else None),
@@ -3662,15 +3683,15 @@ html[data-theme="light"] .klist{color:#475467}
         <div class="mcard-top"><span class="mcard-name">NLA-M0.1-flash-preview (20M)</span><span class="mcard-tag current">当前使用</span></div>
         <div class="mcard-params">20.23M 参数 · 上下文 512 tokens · int8 ONNX 27.5 MB · Python/SymPy 代码沙箱</div>
         <div class="mscore">
-          <div class="mscore-main"><span class="k">总分</span><span class="v">29 / 290</span></div>
+          <div class="mscore-main"><span class="k">总分</span><span class="v">48 / 290</span></div>
           <div class="mscore-items">
             <div class="mstat"><span class="k">英文</span><span class="v">2/80</span></div>
-            <div class="mstat"><span class="k">中文</span><span class="v">26/80</span></div>
+            <div class="mstat"><span class="k">中文</span><span class="v">24/80</span></div>
             <div class="mstat"><span class="k">高难</span><span class="v">0/100</span></div>
-            <div class="mstat"><span class="k">幻觉</span><span class="v">1/30</span></div>
+            <div class="mstat"><span class="k">幻觉</span><span class="v">22/30</span></div>
           </div>
         </div>
-        <div class="mcard-pos"><b>定位</b>先写简短思路，再写 Python/SymPy 代码答数值的 20M 小模型（CoT SFT 权重）。中文数列 5/5、几何 4/6；英文、拒答与多步难题仍弱。</div>
+        <div class="mcard-pos"><b>定位</b>先写简短思路再写 Python/SymPy 代码；信息不足或条件矛盾会明确拒答的 20M 小模型（反幻觉 SFT 权重）。中文几何 4/6、数列 3/5；英文与高难仍弱。</div>
       </div>
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-v2.4-Pro (95M)</span><span class="mcard-tag beta">备选模型</span></div>
@@ -3713,8 +3734,8 @@ html[data-theme="light"] .klist{color:#475467}
     <div class="mi-sec">
       <h4>能力与边界</h4>
       <ul class="mi-bullets">
-        <li><b>优势</b>中文数列 5/5、几何 4/6（圆/三角/梯形），先写思路再写代码的工具模式计算稳定。</li>
-        <li><b>短板</b>英文 2/80、高难 0/100、幻觉 1/30（信息不足仍常编数值）；复杂多步题弱，请切 2.4-Pro。</li>
+        <li><b>优势</b>中文几何 4/6、数列 3/5；幻觉题 22/30（信息不足 9/10、条件矛盾 5/5），不会硬编数值。</li>
+        <li><b>短板</b>英文 2/80、高难 0/100；大数/小数精确算 1/5、干扰数字 7/10；复杂多步题弱，请切 2.4-Pro。</li>
         <li><b>资源</b>int8 ONNX 27.5 MB，内存远低于 95M Pro，适合 512 MB 容器。</li>
       </ul>
     </div>
@@ -4050,7 +4071,7 @@ function addAssistantCard(){
         if((R.text||"").trim()){ R.think.style.display=""; }else{ R.think.style.display="none"; }
         syncM01Visibility(R);
       }
-      st.spin.style.display="none"; st.st.textContent=ev.answer==null?"未得出有效答案":(ev.self_corrected?"Completed · Self-corrected":"Completed");
+      st.spin.style.display="none"; st.st.textContent=ev.refusal?"无法确定（已拒答）":(ev.answer==null?"未得出有效答案":(ev.self_corrected?"Completed · Self-corrected":"Completed"));
       if(ev.usage&&ev.usage.elapsedMs!=null) st.liveTime.textContent="用时 "+fmtDur(ev.usage.elapsedMs);
       renderFinal(ev);
     }else if(ev.type==="error"){
@@ -4065,10 +4086,13 @@ function addAssistantCard(){
     st.fw.style.display="block";
     let badges="";
     if(ev.self_corrected) badges+=`<span class="badge ok">Self-corrected</span>`;
-    const failed=ev.answer==null;
-    let main=ev.answer!=null?esc(ev.answer):(ev.source==="python_sympy"?"未能得出有效数值答案":"未能得出数值结果（算式无法计算）");
+    const failed=ev.answer==null && !ev.refusal;
+    if(ev.refusal) badges+=`<span class="badge ok">Refused</span>`;
+    let main=ev.refusal?esc(ev.refusal_text||"无法确定（信息不足）"):(ev.answer!=null?esc(ev.answer):(ev.source==="python_sympy"?"未能得出有效数值答案":"未能得出数值结果（算式无法计算）"));
     let extra="";
-    if(ev.answer==null && ev.source==="python_sympy"){
+    if(ev.refusal){
+      extra+=`<div style="font-size:12px;color:#8b97ab;margin-top:8px;font-weight:400;line-height:1.55">题目信息不足或条件矛盾，模型没有给出数值（避免编造答案）。</div>`;
+    }else if(ev.answer==null && ev.source==="python_sympy"){
       extra+=`<div style="font-size:12px;color:#8b97ab;margin-top:8px;font-weight:400;line-height:1.55">当前 20M 模型仅在特定题型模板（一元一次/二次方程、工程合作、价格折扣、鸡兔同笼等）上训练充分。本题表述超出了它的模板范围，导致代码生成不完整或报错。可在输入框下方切换为 <b>NLA-v2.4-Pro (95M)</b> 重试此类通用应用题。</div>`;
     }else if(ev.answer!=null && ev.answer_note==="fallback_to_tool_stdout"){
       extra+=`<div style="font-size:11.5px;color:#8b97ab;margin-top:6px;font-weight:400">答案取自上方 Python/SymPy 代码的真实标准输出（模型文字总结不规范，已自动取数值结果）</div>`;
@@ -4381,9 +4405,9 @@ const I18N_ZH={"AI 编写的代码":"AI-written Python code","编写中…":"Wri
   "95M C1..Cn 条件抽取旧架构，适合模板化表达式题，通用文字题与拒答仍弱。":"95M legacy C1..Cn condition-extraction architecture; suited to templated expression problems, weak on general word problems and refusal.",
   "历史对照版本。":"Legacy reference version.",
   "中文几何（圆 100%、三角/梯形 70%）、数列（40–50%）、方程/工程/鸡兔等模板题（工具模式 89.33%）。":"ZH geometry (circles 100%, triangles/trapezoids 70%), sequences (40-50%), and templated equations/work/chicken-rabbit problems (89.33% in tool mode).",
-  "英文 2/80、高难 0/100、幻觉 1/30（信息不足仍常编数值）；复杂多步题弱，请切 2.4-Pro。":"EN 2/80, hard 0/100, hallucination 1/30 (still often fabricates numbers on insufficient info); complex multi-step problems weak, switch to 2.4-Pro.",
-  "中文数列 5/5、几何 4/6（圆/三角/梯形），先写思路再写代码的工具模式计算稳定。":"ZH sequence 5/5, geometry 4/6 (circle/triangle/trapezoid); short thought + tool-mode code calculation is solid.",
-  "先写简短思路，再写 Python/SymPy 代码答数值的 20M 小模型（CoT SFT 权重）。中文数列 5/5、几何 4/6；英文、拒答与多步难题仍弱。":"20M small model that writes a short thought line then Python/SymPy code (CoT SFT weights). ZH sequence 5/5, geometry 4/6; EN, refusal and multi-step problems still weak.",
+  "英文 2/80、高难 0/100；大数/小数精确算 1/5、干扰数字 7/10；复杂多步题弱，请切 2.4-Pro。":"EN 2/80, hard 0/100; big/decimal exact arithmetic 1/5, distractor numbers 7/10; complex multi-step problems weak, switch to 2.4-Pro.",
+  "中文几何 4/6、数列 3/5；幻觉题 22/30（信息不足 9/10、条件矛盾 5/5），不会硬编数值。":"ZH geometry 4/6, sequence 3/5; hallucination items 22/30 (insufficient 9/10, contradictory 5/5), refuses instead of fabricating numbers.",
+  "先写简短思路再写 Python/SymPy 代码；信息不足或条件矛盾会明确拒答的 20M 小模型（反幻觉 SFT 权重）。中文几何 4/6、数列 3/5；英文与高难仍弱。":"20M small model that writes a short thought then Python/SymPy code, and explicitly refuses when information is insufficient or contradictory (anti-hallucination SFT weights). ZH geometry 4/6, sequence 3/5; EN and hard problems still weak.",
   "int8 ONNX 27.5 MB，内存远低于 95M Pro，适合 512 MB 容器。":"int8 ONNX is 27.5 MB, far less RAM than 95M Pro, fits a 512 MB container.",
 };
 const I18N_PH={
