@@ -31,6 +31,10 @@ on:
         description: "KL 惩罚系数"
         type: string
         default: "0.02"
+      refusal_prob:
+        description: "每步采样中不可解题（信息不足/条件矛盾）的比例，用于训练拒答"
+        type: string
+        default: "0.4"
   workflow_call:
     inputs:
       base_release:
@@ -54,6 +58,9 @@ on:
       kl_beta:
         type: string
         default: "0.02"
+      refusal_prob:
+        type: string
+        default: "0.4"
 
 permissions:
   contents: write
@@ -87,6 +94,7 @@ jobs:
       SAVE_MIN: ${{ inputs.save_every_min }}
       RL_LR: ${{ inputs.lr }}
       KL_BETA: ${{ inputs.kl_beta }}
+      REFUSAL_PROB: ${{ inputs.refusal_prob }}
     steps:
       - uses: actions/checkout@v4
 
@@ -132,7 +140,7 @@ jobs:
           python -u -m m01_pilot.rl_grpo \
             --ckpt /tmp/rlbase/base_model.pt --tokenizer /tmp/rlbase/tokenizer.json \
             --out_dir /tmp/rlout --train_minutes "$TRAIN_MIN" --schedule_total_min "$SCHED_MIN" \
-            --save_every_min "$SAVE_MIN" --lr "$RL_LR" --kl_beta "$KL_BETA" \
+            --save_every_min "$SAVE_MIN" --lr "$RL_LR" --kl_beta "$KL_BETA" --refusal_prob "$REFUSAL_PROB" \
             --group_size 4 --questions_per_step 2 --max_new 160 --temperature 0.9 --threads 4 \
             $RESUME_ARGS --repo "${{ github.repository }}" --release_tag "$RELEASE_TAG" --upload 1
 

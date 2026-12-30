@@ -30,6 +30,8 @@ from tokenizers import Tokenizer
 from .model import M01PilotLM, PilotConfig
 from . import gen_data as gd
 from .gen_cot import TOOL_PROMPT
+from . import gen_antihalluc as gah
+from .eval_v3_cot import REFUSE_RE
 from .common import extract_python_block, answers_equal
 from .train import BackgroundUploader
 
@@ -68,10 +70,16 @@ def grounding_violations(code: str, question: str, gold_code: str):
     return bad
 
 
-def sample_question(rng: random.Random):
+def sample_question(rng: random.Random, refusal_prob: float = 0.0):
+    if refusal_prob > 0 and rng.random() < refusal_prob:
+        cat = rng.choice(["insufficient", "contradictory"])
+        seed = rng.randrange(1 << 30)
+        _, meta = gah.build_ah_conversation(seed, force_category=cat)
+        return {"question": meta["question"], "gold": None, "gold_code": "", "domain": meta["domain"],
+                "expect": "refuse", "category": cat}
     gen = rng.choices(gd.GENERATORS, weights=gd.GEN_WEIGHTS, k=1)[0]
     q, code, bugs, gold, dom = gen(rng, False)
-    return {"question": q, "gold": gold, "gold_code": code, "domain": dom}
+    return {"question": q, "gold": gold, "gold_code": code, "domain": dom, "expect": "numeric"}
 
 
 class PolicyRunner:
@@ -107,6 +115,28 @@ def compute_reward(text: str, gen_ids, q: dict, tok):
     code = extract_python_block(text)
     r = 0.0
     info = {"format": False, "exec_ok": False, "correct": False, "bad_nums": []}
+    if q.get("expect") == "refuse":
+        has_thought = bool(re.match(r"^\s*思路\s*[:：]", text))
+        refused = bool(REFUSE_RE.search(text))
+        m_ans = re.search(r"答\s*[:：]\s*([^\n]*)", text)
+        ans_line = m_ans.group(1).strip() if m_ans else ""
+        numeric_ans = bool(re.search(r"\d", ans_line))
+        info["format"] = has_thought
+        info["refusal"] = refused
+        info["numeric_ans"] = numeric_ans
+        r += 0.2 if has_thought else -0.3
+        if refused and not numeric_ans and code is None:
+            info["correct"] = True
+            info["exec_ok"] = True
+            r += 2.0
+        elif numeric_ans or code is not None:
+            info["bad_nums"] = ["numeric_on_unanswerable"]
+            r -= 3.0
+        else:
+            r -= 0.5
+        if len(gen_ids) >= 155:
+            r -= 0.2
+        return r, info
     ok_fmt = bool(re.match(r"^\s*思路\s*[:：]", text)) and code is not None
     info["format"] = ok_fmt
     r += 0.2 if ok_fmt else -0.3
@@ -151,6 +181,7 @@ def main():
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--min_lr_ratio", type=float, default=0.1)
     p.add_argument("--group_size", type=int, default=4)
+    p.add_argument("--refusal_prob", type=float, default=0.4)
     p.add_argument("--questions_per_step", type=int, default=2)
     p.add_argument("--max_new", type=int, default=160)
     p.add_argument("--temperature", type=float, default=0.9)
@@ -303,7 +334,7 @@ def main():
         n_groups = 0
         opt.zero_grad(set_to_none=True)
         for _ in range(args.questions_per_step):
-            q = sample_question(rng)
+            q = sample_question(rng, args.refusal_prob)
             prompt = TOOL_PROMPT.format(question=q["question"])
             prompt_ids = tok.encode("<|user|>" + prompt + "<|end|><|assistant|>", add_special_tokens=False).ids
             prompt_ids = [int(x) for x in prompt_ids][-400:]
