@@ -212,16 +212,38 @@ def lr_multiplier(elapsed_sec: float, total_horizon_sec: float, warmup_ratio: fl
     return min_ratio + (1.0 - min_ratio) * cosine
 
 
+ALLOWED_DATA_VERSIONS = (DATA_VERSION, "m01-cot-v1", "m01-cot-interleave-v1")
+
+
 class BlockLoader:
     def __init__(self, data_dir: str, seq_len: int, micro_batch: int):
         with open(Path(data_dir) / "data_manifest.json", "r", encoding="utf-8") as f:
             self.manifest = json.load(f)
-        if self.manifest.get("data_version") not in (DATA_VERSION, "m01-cot-v1"):
-            raise RuntimeError(f"Data version mismatch: {self.manifest.get('data_version')} not in ({DATA_VERSION}, m01-cot-v1)")
+        if self.manifest.get("data_version") not in ALLOWED_DATA_VERSIONS:
+            raise RuntimeError(f"Data version mismatch: {self.manifest.get('data_version')} not in {ALLOWED_DATA_VERSIONS}")
+        manifest_seq_len = int(self.manifest.get("seq_len") or 512)
+        if seq_len in (None, 0):
+            seq_len = manifest_seq_len
+        seq_len = int(seq_len)
+        if seq_len != manifest_seq_len:
+            raise RuntimeError(
+                f"seq_len={seq_len} does not match data_manifest.json seq_len={manifest_seq_len}; "
+                "regenerate or reselect the matching dataset"
+            )
         num_blocks = int(self.manifest["num_blocks"])
+        ids_path = Path(data_dir) / "train_ids.bin"
+        mask_path = Path(data_dir) / "train_mask.bin"
+        expected_ids_bytes = num_blocks * seq_len * 2
+        expected_mask_bytes = num_blocks * seq_len
+        if ids_path.stat().st_size != expected_ids_bytes or mask_path.stat().st_size != expected_mask_bytes:
+            raise RuntimeError(
+                f"Block file size mismatch at seq_len={seq_len}: "
+                f"ids={ids_path.stat().st_size} (expect {expected_ids_bytes}), "
+                f"mask={mask_path.stat().st_size} (expect {expected_mask_bytes}), num_blocks={num_blocks}"
+            )
         self.seq_len = seq_len
-        self.ids = np.memmap(Path(data_dir) / "train_ids.bin", dtype=np.uint16, mode="r").reshape(-1, seq_len)
-        self.mask = np.memmap(Path(data_dir) / "train_mask.bin", dtype=np.uint8, mode="r").reshape(-1, seq_len)
+        self.ids = np.memmap(ids_path, dtype=np.uint16, mode="r").reshape(num_blocks, seq_len)
+        self.mask = np.memmap(mask_path, dtype=np.uint8, mode="r").reshape(num_blocks, seq_len)
         self.n_val = int(min(512, max(8, num_blocks // 50)))
         self.n_train = num_blocks - self.n_val
         self.mb = micro_batch
@@ -294,6 +316,8 @@ def main():
     p.add_argument("--schedule_total_min", type=float, default=270.0, help="Total planned training minutes across all legs for cosine LR")
     p.add_argument("--save_every_min", type=float, default=10.0, help="Periodic checkpoint + release upload interval in minutes")
     p.add_argument("--micro_batch", type=int, default=8)
+    p.add_argument("--seq_len", type=int, default=0,
+                   help="Training sequence length (0 = auto-detect from data_manifest.json; must match packed blocks)")
     p.add_argument("--lr", type=float, default=1.5e-3)
     p.add_argument("--min_lr_ratio", type=float, default=0.1)
     p.add_argument("--weight_decay", type=float, default=0.1)
@@ -317,8 +341,11 @@ def main():
     signal.signal(signal.SIGINT, _sig_handler)
 
     os.makedirs(args.out_dir, exist_ok=True)
-    loader = BlockLoader(args.data_dir, seq_len=512, micro_batch=args.micro_batch)
-    cfg = PilotConfig(vocab_size=int(loader.manifest.get("vocab_size", 16384)))
+    loader = BlockLoader(args.data_dir, seq_len=args.seq_len, micro_batch=args.micro_batch)
+    cfg = PilotConfig(
+        vocab_size=int(loader.manifest.get("vocab_size", 16384)),
+        max_seq_len=max(512, int(loader.seq_len)),
+    )
 
     model = M01PilotLM(cfg)
     decay_params = [p for p in model.parameters() if p.ndim >= 2]

@@ -1,0 +1,302 @@
+name: NLA-M0.1 Interleaved CoT SFT (warm-start, seq1024)
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_release:
+        description: "Warm-start 基座权重所在 Release（读取其 m01_latest_pointer.json 指向的模型权重，重置优化器）"
+        type: string
+        default: "nla-m01-pilot-cot"
+      data_release:
+        description: "已预生成的交错数据集所在 Release（含 train_ids.bin / train_mask.bin / tokenizer.json / data_manifest.json）"
+        type: string
+        default: "nla-m01-pilot-interleave"
+      release_tag:
+        description: "交错续训产物 Release tag（独立发布，不覆盖线上 nla-m01-pilot-cot）"
+        type: string
+        default: "nla-m01-pilot-interleave-cot"
+      train_minutes:
+        description: "每一段训练多少分钟（建议先跑 90~120 分钟冒烟段验证多步衔接）"
+        type: string
+        default: "120"
+      legs:
+        description: "接力段数（1 / 2 / 3）"
+        type: string
+        default: "1"
+      save_every_min:
+        description: "checkpoint 上传间隔分钟"
+        type: string
+        default: "10"
+      lr:
+        description: "warm-start SFT 学习率（默认 4e-4，略低于首段 SFT 的 6e-4 以减少遗忘）"
+        type: string
+        default: "0.0004"
+      min_lr_ratio:
+        description: "cosine 末段最低学习率比例"
+        type: string
+        default: "0.1"
+      micro_batch:
+        description: "微批大小（seq_len=1024 时默认 4，等效 token/步 4096）"
+        type: string
+        default: "4"
+      seq_len:
+        description: "训练序列长度（必须与数据集 manifest 的 seq_len 一致）"
+        type: string
+        default: "1024"
+      fresh:
+        description: "1=从 base_release 最新权重开始新的 warm-start；0=从本 release_tag 最新 checkpoint 续训"
+        type: string
+        default: "1"
+      sched_total_min:
+        description: "可选：cosine 总周期分钟数（留空=train_minutes*legs）"
+        type: string
+        default: ""
+      publish_onnx:
+        description: "训练全部成功后是否导出 ONNX 并发布评测（1=是，0=只产 checkpoint）"
+        type: string
+        default: "1"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nla-m01-interleave-train-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
+  BASE_RELEASE: ${{ inputs.base_release }}
+  DATA_RELEASE: ${{ inputs.data_release }}
+  TOKENIZERS_PARALLELISM: "false"
+
+jobs:
+  train:
+    name: interleave-leg-${{ matrix.leg }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        leg: ${{ fromJSON(inputs.legs == '1' && '[1]' || inputs.legs == '2' && '[1,2]' || '[1,2,3]') }}
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+      PYTHONUNBUFFERED: "1"
+      LEGS_COUNT: ${{ inputs.legs }}
+      TRAIN_MIN: ${{ inputs.train_minutes }}
+      SAVE_MIN: ${{ inputs.save_every_min }}
+      SFT_LR: ${{ inputs.lr }}
+      MIN_LR_RATIO: ${{ inputs.min_lr_ratio }}
+      MICRO_BATCH: ${{ inputs.micro_batch }}
+      SEQ_LEN: ${{ inputs.seq_len }}
+      FRESH: ${{ inputs.fresh }}
+      SCHED_TOTAL: ${{ inputs.sched_total_min }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CPU training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "tokenizers==0.21.4" "sympy==1.13.1" numpy
+
+      - name: Unit test gate (interleaved generator + backend multi-round loop)
+        if: ${{ matrix.leg == 1 }}
+        run: |
+          pip install onnxruntime sentencepiece
+          mkdir -p /tmp/m01inter
+          gh release download "$DATA_RELEASE" -R "${{ github.repository }}" \
+            -p tokenizer.json -D /tmp/m01inter --clobber
+          TOKENIZER_JSON=/tmp/m01inter/tokenizer.json \
+            python -m unittest m01_pilot.test_gen_cot_interleaved m01_pilot.test_interleave_backend -v
+
+      - name: Ensure target Release exists
+        run: |
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" >/dev/null 2>&1 || \
+            gh release create "$RELEASE_TAG" -R "${{ github.repository }}" \
+              --title "NLA-M0.1 Interleaved CoT SFT (seq_len=1024)" \
+              --notes "Warm-start SFT from ${BASE_RELEASE} on ${DATA_RELEASE} (data_version=m01-cot-interleave-v1, seq_len=${SEQ_LEN}). Prompt mode: 模式: 分步工具."
+
+      - name: Download pre-generated interleaved dataset
+        run: |
+          mkdir -p /tmp/m01inter
+          gh release download "$DATA_RELEASE" -R "${{ github.repository }}" \
+            -p train_ids.bin -p train_mask.bin -p tokenizer.json -p data_manifest.json \
+            -D /tmp/m01inter --clobber
+          python3 - <<'EOF'
+          import json, os
+          m = json.load(open("/tmp/m01inter/data_manifest.json"))
+          assert m["data_version"] == "m01-cot-interleave-v1", f"bad data_version: {m['data_version']}"
+          want_seq = int(os.environ["SEQ_LEN"])
+          assert int(m["seq_len"]) == want_seq, f"manifest seq_len {m['seq_len']} != input {want_seq}"
+          assert os.path.getsize("/tmp/m01inter/train_ids.bin") == m["num_blocks"] * want_seq * 2
+          assert os.path.getsize("/tmp/m01inter/train_mask.bin") == m["num_blocks"] * want_seq
+          print(f"Dataset verified: blocks={m['num_blocks']}, seq_len={want_seq}, total_tokens={m['total_tokens']:,}, stats={m['stats']}")
+          EOF
+
+      - name: Prepare base checkpoint for warm-start (leg 1, fresh=1)
+        if: ${{ matrix.leg == 1 && inputs.fresh == '1' }}
+        run: |
+          mkdir -p /tmp/base
+          gh release download "$BASE_RELEASE" -R "${{ github.repository }}" \
+            -p m01_latest_pointer.json -D /tmp/base --clobber
+          ASSET=$(python3 -c 'import json; d=json.load(open("/tmp/base/m01_latest_pointer.json")); print(d.get("model_asset") or d.get("ckpt_asset"))')
+          echo "Warm-start model asset from $BASE_RELEASE: $ASSET"
+          gh release download "$BASE_RELEASE" -R "${{ github.repository }}" \
+            -p "$ASSET" -D /tmp/base --clobber
+          echo "BASE_CKPT=/tmp/base/$ASSET" >> "$GITHUB_ENV"
+
+      - name: Preflight BlockLoader + model warm-start forward/backward
+        run: |
+          if [ "${{ matrix.leg }}" = "1" ] && [ "$FRESH" = "1" ]; then
+            CKPT_TO_CHECK="$BASE_CKPT"
+          else
+            CKPT_TO_CHECK=""
+          fi
+          python3 - "$CKPT_TO_CHECK" <<'EOF'
+          import sys, torch
+          from m01_pilot.train import BlockLoader
+          from m01_pilot.model import M01PilotLM, PilotConfig
+          seq_len = int(__import__("os").environ["SEQ_LEN"])
+          mb = int(__import__("os").environ["MICRO_BATCH"])
+          loader = BlockLoader("/tmp/m01inter", seq_len=seq_len, micro_batch=mb)
+          perm = torch.randperm(loader.n_train)
+          bx, by, _ = loader.next_batch(perm, 0)
+          assert bx.shape == (mb, seq_len) and by.shape == (mb, seq_len)
+          assert (by != -100).sum().item() > 0
+          cfg = PilotConfig(vocab_size=int(loader.manifest.get("vocab_size", 16384)), max_seq_len=seq_len)
+          model = M01PilotLM(cfg)
+          if sys.argv[1]:
+              ck = torch.load(sys.argv[1], map_location="cpu", weights_only=False)
+              model.load_state_dict(ck["model_state_dict"], strict=True)
+              print(f"Preflight: strict=True loaded warm-start weights from step={ck.get('step')}")
+          out = model(bx, labels=by)
+          out["loss"].backward()
+          print(f"Preflight OK: seq_len={seq_len}, micro_batch={mb}, loss={out['loss'].item():.4f}")
+          EOF
+
+      - name: Train interleaved CoT leg
+        run: |
+          if [ "${{ matrix.leg }}" = "1" ] && [ "$FRESH" = "1" ]; then
+            RESUME_ARGS="--resume $BASE_CKPT --sft_reset 1"
+          else
+            RESUME_ARGS="--resume auto --sft_reset 0"
+          fi
+          if [ -n "$SCHED_TOTAL" ]; then
+            SCHED_MIN="$SCHED_TOTAL"
+          else
+            SCHED_MIN=$(python3 -c "print(float('$TRAIN_MIN') * float('$LEGS_COUNT'))")
+          fi
+          echo "Resume: $RESUME_ARGS | LR=$SFT_LR | seq_len=$SEQ_LEN | micro_batch=$MICRO_BATCH | horizon=$SCHED_MIN min"
+          python -u -m m01_pilot.train \
+            --data_dir /tmp/m01inter --out_dir /tmp/m01interout \
+            --train_minutes "$TRAIN_MIN" --schedule_total_min "$SCHED_MIN" \
+            --save_every_min "$SAVE_MIN" --micro_batch "$MICRO_BATCH" --seq_len "$SEQ_LEN" \
+            --lr "$SFT_LR" --min_lr_ratio "$MIN_LR_RATIO" --threads 4 \
+            $RESUME_ARGS --repo "${{ github.repository }}" --release_tag "$RELEASE_TAG" --upload 1
+
+      - name: Sync final live metrics summary to Release
+        if: ${{ !cancelled() }}
+        run: |
+          for f in live_metrics.json train_history.jsonl; do
+            if [ -f "/tmp/m01interout/$f" ]; then
+              gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" "/tmp/m01interout/$f" --clobber || true
+            fi
+          done
+
+  publish:
+    name: export-onnx-and-eval
+    needs: [train]
+    if: ${{ success() && inputs.publish_onnx == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      OMP_NUM_THREADS: "4"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install export and eval dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "tokenizers==0.21.4" "sympy==1.13.1" numpy onnx onnxruntime
+
+      - name: Download latest trained checkpoint, tokenizer and live metrics
+        run: |
+          mkdir -p /tmp/idl
+          gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
+            -p m01_latest_pointer.json -p live_metrics.json \
+            -D /tmp/idl --clobber
+          gh release download "$DATA_RELEASE" -R "${{ github.repository }}" \
+            -p tokenizer.json -D /tmp/idl --clobber
+          MODEL_ASSET=$(python3 -c 'import json; print(json.load(open("/tmp/idl/m01_latest_pointer.json"))["model_asset"])')
+          gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
+            -p "$MODEL_ASSET" -D /tmp/idl/model_w --clobber
+          cp "/tmp/idl/model_w/$MODEL_ASSET" /tmp/idl/m01_model_latest.pt
+          python3 - <<'EOF'
+          import json
+          live = json.load(open("/tmp/idl/live_metrics.json"))
+          print("Latest live metrics:", json.dumps(live, ensure_ascii=False))
+          assert int(live.get("step", 0)) > 0, f"Refusing to export step-0 untrained checkpoint: {live}"
+          EOF
+
+      - name: Export ONNX (fp32 + int8)
+        run: |
+          mkdir -p /tmp/ifinal
+          python -u -m m01_pilot.export_onnx \
+            --ckpt /tmp/idl/m01_model_latest.pt --tokenizer /tmp/idl/tokenizer.json \
+            --out_dir /tmp/ifinal
+
+      - name: Evaluate heldout interleaved CoT + single-step preservation
+        run: |
+          python -u -m m01_pilot.eval_interleave \
+            --ckpt /tmp/idl/m01_model_latest.pt --tokenizer /tmp/idl/tokenizer.json \
+            --out /tmp/ifinal/m01_eval_interleave.json \
+            --samples-out /tmp/ifinal/interleave_samples.json \
+            --ctx-limit 1024 --max-new 224 --threads 4
+
+      - name: Evaluate benchmark v3 and compare with warm-start baseline
+        run: |
+          python -u -m m01_pilot.eval_v3_cot \
+            --ckpt /tmp/idl/m01_model_latest.pt --tokenizer /tmp/idl/tokenizer.json \
+            --bench m01_pilot/bench_v3.jsonl --out /tmp/ifinal/m01_eval_v3_cot.json --threads 4
+          mkdir -p /tmp/base_eval
+          if gh release download "$BASE_RELEASE" -R "${{ github.repository }}" \
+               -p m01_eval_v3_cot.json -D /tmp/base_eval --clobber 2>/dev/null; then
+            python3 - <<'EOF'
+          import json
+          base = json.load(open("/tmp/base_eval/m01_eval_v3_cot.json"))
+          cur = json.load(open("/tmp/ifinal/m01_eval_v3_cot.json"))
+          b_md, c_md = base.get("metrics_display", {}), cur.get("metrics_display", {})
+          diff = {k: round(c_md.get(k, 0) - b_md.get(k, 0), 2) for k in c_md if isinstance(c_md.get(k), (int, float)) and isinstance(b_md.get(k), (int, float))}
+          cmp = {"baseline_release": __import__("os").environ["BASE_RELEASE"],
+                 "baseline_metrics": b_md, "interleave_metrics": c_md, "delta_vs_baseline": diff}
+          json.dump(cmp, open("/tmp/ifinal/bench_v3_comparison.json", "w"), ensure_ascii=False, indent=2)
+          print("bench_v3 delta vs base:", json.dumps(diff, ensure_ascii=False))
+          EOF
+          fi
+
+      - name: Upload ONNX deliverables and evaluation reports
+        run: |
+          gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+            /tmp/ifinal/m01_model_fp32.onnx /tmp/ifinal/m01_model_int8.onnx \
+            /tmp/ifinal/m01_export_summary.json /tmp/ifinal/tokenizer.json \
+            /tmp/ifinal/m01_eval_interleave.json /tmp/ifinal/interleave_samples.json \
+            /tmp/ifinal/m01_eval_v3_cot.json /tmp/idl/live_metrics.json --clobber
+          if [ -f /tmp/ifinal/bench_v3_comparison.json ]; then
+            gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+              /tmp/ifinal/bench_v3_comparison.json --clobber
+          fi
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" --json assets --jq '.assets[] | [.name, .size] | @tsv'

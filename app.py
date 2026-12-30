@@ -85,8 +85,23 @@ DEFAULT_MODEL_CATALOG = {
         "tokenizer_url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-cot/tokenizer.json",
         "tokenizer_file": "m01_tokenizer.json",
         "profile": "m01",
+        "m01_prompt_mode": os.environ.get("M01_TOOL_PROMPT_MODE", "tool"),
         "max_new_tokens": 192,
         "ctx_len": 512,
+    },
+    "m01-interleave": {
+        "label": "NLA-M0.1-Interleave (20M)",
+        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-interleave-cot/m01_model_int8.onnx",
+        "file": "m01_interleave_model_int8.onnx",
+        "tokenizer_url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-interleave-cot/tokenizer.json",
+        "tokenizer_file": "m01_interleave_tokenizer.json",
+        "profile": "m01",
+        "m01_prompt_mode": "interleave",
+        "m01_ctx_tokens": 1024,
+        "m01_step_max_new": 224,
+        "m01_max_tool_calls": 6,
+        "max_new_tokens": 224,
+        "ctx_len": 1024,
     },
     "95m-v2": {
         "label": "NLA-v2.3-Pro (95M)",
@@ -1564,7 +1579,21 @@ def _ensure_url_file(url: str, path: str, min_size: int = 1000) -> str:
     return path
 
 
-def _m01_user_text(question: str) -> str:
+_M01_INTERLEAVE_TOOL_PROMPT = (
+    "题目: {question}\n"
+    "模式: 分步工具。请按需分步计算：每一步先写一行以“思路: ”开头的简短说明（结合本题或上一步结果的数字，不超过 40 字），"
+    "再写 Python 代码（可用 sympy）计算当前这一步并用 print 打印结果；收到工具返回后，若还需计算就继续写下一段思路和代码，"
+    "全部算完后再写“答：数值”（多个小问的答案用英文逗号分隔，与最后一次 print 一致）。若代码报错则修正后重试。"
+)
+
+M01_MAX_TOOL_CALLS = int(os.environ.get("M01_MAX_TOOL_CALLS", "6"))
+M01_STEP_MAX_NEW = int(os.environ.get("M01_STEP_MAX_NEW", "224"))
+M01_CTX_TOKENS = int(os.environ.get("M01_CTX_TOKENS", "1024"))
+
+
+def _m01_user_text(question: str, mode: str = "tool") -> str:
+    if mode == "interleave":
+        return _M01_INTERLEAVE_TOOL_PROMPT.format(question=question)
     return (
         f"题目: {question}\n"
         "模式: 工具。请先写一行简短思路（以“思路: ”开头，不超过 30 字），再编写 Python 代码（可用 sympy）计算，"
@@ -1676,6 +1705,170 @@ class _M01ThoughtSplitter:
                 if self.state == "code":
                     self.on_code(out)
         self._finish_thought()
+
+
+class _M01StepStreamParser:
+    """Stream ONE assistant segment into thought, code, or final-answer channels.
+
+    Training formats handled:
+      - `思路: ...\n```python\n...\n```` (normal step)
+      - `思路: ...\n答：...` and `答：...` (closing segment -> NEVER opens a Python card)
+      - bare code without leading 思路 line -> code channel
+    """
+
+    def __init__(self, on_thought_start, on_thought_delta, on_thought_end, on_code):
+        self.on_thought_start = on_thought_start
+        self.on_thought_delta = on_thought_delta
+        self.on_thought_end = on_thought_end
+        self.on_code = on_code
+        self.buf = ""
+        self.state = "head"  # head -> thought -> after_thought -> (code | answer)
+        self.thought_active = False
+        self._thought_chars = 0
+        self.thought_parts = []
+        self.answer_parts = []
+        self._flushed = False
+
+    def thought_text(self) -> str:
+        return "".join(self.thought_parts).strip()
+
+    def _start_thought(self):
+        if not self.thought_active:
+            self.thought_active = True
+            self._thought_chars = 0
+            self.on_thought_start()
+
+    def _finish_thought(self):
+        if self.thought_active:
+            self.thought_active = False
+            self.on_thought_end()
+
+    def _emit_thought(self, t: str):
+        if t:
+            self._thought_chars += len(t)
+            self.thought_parts.append(t)
+            self.on_thought_delta(t)
+
+    def _is_answer_start(self, ls: str) -> bool:
+        return ls.startswith("答：") or ls.startswith("答:")
+
+    def feed(self, piece):
+        if self._flushed or not piece:
+            return
+        self.buf += piece
+        self._drain(final=False)
+
+    def _drain(self, final: bool):
+        for _ in range(20):
+            if self.state == "code":
+                if self.buf:
+                    out, self.buf = self.buf, ""
+                    self.on_code(out)
+                return
+            if self.state == "answer":
+                if self.buf:
+                    self.answer_parts.append(self.buf)
+                    self.buf = ""
+                return
+            if self.state == "thought":
+                idx = self.buf.find("\n")
+                if idx >= 0:
+                    t = self.buf[:idx]
+                    self.buf = self.buf[idx + 1:]
+                    if self._thought_chars == 0:
+                        t = t.lstrip()
+                    self._emit_thought(t.rstrip())
+                    self._finish_thought()
+                    self.state = "after_thought"
+                    continue
+                if self.buf:
+                    t, self.buf = self.buf, ""
+                    if self._thought_chars == 0:
+                        t = t.lstrip()
+                    self._emit_thought(t)
+                if final:
+                    self._finish_thought()
+                    self.state = "after_thought"
+                return
+            if self.state == "after_thought":
+                ls = self.buf.lstrip()
+                if not ls:
+                    if final and self.buf:
+                        # Only trailing newlines after thought: nothing left to stream.
+                        self.buf = ""
+                    return
+                if ls == "答" and not final:
+                    return  # wait for colon after 答
+                if self._is_answer_start(ls):
+                    lead = len(self.buf) - len(ls)
+                    self.buf = self.buf[lead + 2:]
+                    self.state = "answer"
+                    continue
+                if ls.startswith("答") and not final:
+                    # Could be "答 :..." or malformed answer marker: hold briefly
+                    if len(ls) <= 2:
+                        return
+                self.state = "code"
+                continue
+
+            # state == "head"
+            s = self.buf
+            ls = s.lstrip()
+            if not ls:
+                if final:
+                    self.buf = ""
+                return
+            if not final:
+                if len(ls) <= 2 and ("思路".startswith(ls) or "思考".startswith(ls)):
+                    return
+                if re.fullmatch(r"(?:思路|思考)\s*", ls):
+                    return
+                if ls == "答":
+                    return
+            m = re.match(r"^(?:思路|思考)\s*[:：]\s*", ls)
+            if m:
+                lead = len(s) - len(ls)
+                self.buf = s[lead + m.end():]
+                self.state = "thought"
+                self._start_thought()
+                continue
+            if ls.startswith("答"):
+                if len(ls) == 1 and not final:
+                    return
+                if self._is_answer_start(ls) or final:
+                    self.state = "answer"
+                    self.buf = ""
+                    return
+            self.state = "code"
+
+    def flush(self):
+        if self._flushed:
+            return
+        self._drain(final=True)
+        if self.state == "head" and self.buf.strip():
+            m = re.match(r"^\s*(?:思路|思考)\s*[:：]\s*(.*)$", self.buf, re.S)
+            if m:
+                self.state = "thought"
+                self._start_thought()
+                self._emit_thought(m.group(1).strip())
+                self._finish_thought()
+                self.state = "after_thought"
+                self.buf = ""
+            elif self.buf.lstrip().startswith("答"):
+                self.state = "answer"
+                self.buf = ""
+            else:
+                out, self.buf = self.buf, ""
+                self.on_code(out)
+        if self.buf:
+            if self.state == "code":
+                out, self.buf = self.buf, ""
+                self.on_code(out)
+            else:
+                self.answer_parts.append(self.buf)
+                self.buf = ""
+        self._finish_thought()
+        self._flushed = True
 
 
 def _m01_emit_thought_text(say, round_no, line_text):
@@ -2028,13 +2221,16 @@ def _stop_m01_worker() -> None:
 atexit.register(_stop_m01_worker)
 
 
-def _m01_generate_tokens(sess, tok, prompt_ids, max_new: int, on_piece=None):
-    ids = [int(x) for x in prompt_ids][-480:]
+def _m01_generate_tokens(sess, tok, prompt_ids, max_new: int, on_piece=None, ctx_limit: int = None):
+    ctx_limit = int(ctx_limit or M01_CTX_TOKENS)
+    ids = [int(x) for x in prompt_ids]
+    if len(ids) > max(64, ctx_limit - 32):
+        ids = ids[-max(64, ctx_limit - 32):]
     gen_ids = []
     end_id = tok.token_to_id("<|end|>")
     pad_id = tok.token_to_id("<|pad|>")
     stop_ids = {x for x in (end_id if end_id is not None else 1, pad_id if pad_id is not None else 0) if x is not None}
-    limit = min(max_new, max(1, 500 - len(ids)))
+    limit = max(1, min(int(max_new), ctx_limit - len(ids)))
     byte_table = _m01_token_bytes_table(tok) if on_piece is not None else None
     raw_bytes = bytearray()
     emitted_clean = ""  # exact decoded prefix already handed to on_piece
@@ -2060,11 +2256,53 @@ def _m01_generate_tokens(sess, tok, prompt_ids, max_new: int, on_piece=None):
     return gen_ids, full_text
 
 
-def _run_m01_pipeline(question: str, sess, tok, say, usage_dict):
-    global _session
+def _m01_numeric_tuple(s: str):
+    from fractions import Fraction
+    toks = re.findall(r"-?\d+(?:\.\d+)?(?:/-?\d+)?", (s or "").strip())
+    vals = []
+    for t in toks:
+        try:
+            if "/" in t:
+                a, b = t.split("/", 1)
+                vals.append(Fraction(a) / Fraction(b))
+            else:
+                vals.append(Fraction(t))
+        except Exception:
+            return None
+    return tuple(vals) if vals else None
+
+
+def _m01_answers_agree(a: str, b: str) -> bool:
+    ta, tb = _m01_numeric_tuple(a), _m01_numeric_tuple(b)
+    if not ta or not tb or len(ta) != len(tb):
+        return False
+    from fractions import Fraction
+    tol = Fraction(1, 10000)
+    return all(abs(x - y) <= tol * max(Fraction(1), abs(y)) for x, y in zip(ta, tb))
+
+
+def _run_m01_pipeline(question: str, sess, tok, say, usage_dict, prompt_mode: str = None):
+    """Multi-round interleaved Thought -> Python/SymPy -> Tool feedback loop.
+
+    - Each assistant turn maps to `round = assistant turn index` so the frontend renders
+      interleaved [Thinking k -> Python k + output] cards in chronological order.
+    - Loop continues while the model emits Python code (up to max_tool_calls executions);
+      stops as soon as the model emits a non-code closing segment (`答：...`).
+    - Context keeps the full `<|user|>...<|end|><|assistant|>` head and trims the OLDEST
+      complete tool-exchange blocks only when exceeding `ctx_limit` (never cuts mid-segment).
+    """
     cur_mid = _loaded_model_id or _active_model_id
     mcfg = catalog().get(cur_mid, {})
-    m_label = str(mcfg.get("label") or cur_mid)
+    if prompt_mode not in ("interleave", "tool"):
+        prompt_mode = str(mcfg.get("m01_prompt_mode") or os.environ.get("M01_TOOL_PROMPT_MODE", "tool"))
+    is_interleave_prompt = prompt_mode == "interleave"
+
+    max_tool_calls = max(1, int(mcfg.get("m01_max_tool_calls") or M01_MAX_TOOL_CALLS))
+    step_max_new = max(64, int(mcfg.get("m01_step_max_new") or M01_STEP_MAX_NEW))
+    ctx_limit = max(512, int(mcfg.get("m01_ctx_tokens") or M01_CTX_TOKENS))
+    reserve_gen = min(step_max_new, max(64, ctx_limit // 4))
+    max_turns = max_tool_calls + 3
+
     t0 = time.time()
     tot_prompt_tok, tot_gen_tok = 0, 0
 
@@ -2077,44 +2315,34 @@ def _run_m01_pipeline(question: str, sess, tok, say, usage_dict):
         return d
 
     worker = _get_m01_worker()
-    ctx = tok.encode("<|user|>" + _m01_user_text(question) + "<|end|><|assistant|>", add_special_tokens=False).ids
+    head_ids = tok.encode("<|user|>" + _m01_user_text(question, mode=prompt_mode) + "<|end|><|assistant|>",
+                          add_special_tokens=False).ids
     end_id = tok.token_to_id("<|end|>")
     end_id = int(end_id if end_id is not None else 1)
+    turn_blocks = []  # completed `assistant body + <|end|> + <|tool|>fb<|end|><|assistant|>` token lists
+
+    def current_context():
+        nonlocal turn_blocks
+        while turn_blocks:
+            n = len(head_ids) + sum(len(b) for b in turn_blocks)
+            if n <= ctx_limit - reserve_gen:
+                break
+            turn_blocks.pop(0)  # drop oldest completed exchange, keep question head intact
+        ctx = list(head_ids)
+        for b in turn_blocks:
+            ctx.extend(b)
+        return ctx
+
     tool_trace = []
     codes = []
     last_ok_out = ""
     last_ok = False
     ever_failed = False
     final_text = ""
+    tool_calls = 0
+    assistant_round = 0
 
-    def _exec_and_record(r, turn_idx, g, code_txt, code_body):
-        nonlocal last_ok_out, last_ok, ever_failed, ctx
-        fb, ok, timed_out = worker.exec_code(code_body, timeout=4.5)
-        if ok:
-            last_ok_out = fb[len("输出: "):].strip() if fb.startswith("输出: ") else ""
-        else:
-            ever_failed = True
-        last_ok = ok
-        codes.append(code_body)
-        tool_trace.append({"round": r, "turn": turn_idx, "code": code_body, "ok": ok, "feedback": fb})
-        say({"type": "code_result", "round": r, "turn": turn_idx, "code": code_body, "ok": ok,
-             "feedback": fb, "timed_out": timed_out, "source": "python_sympy"})
-        ctx = ctx + g + [end_id] + tok.encode(f"<|tool|>{fb}<|end|><|assistant|>", add_special_tokens=False).ids
-        if len(ctx) > 470:
-            ctx = ctx[-470:]
-
-    # All CoT thought lines stream into ONE Thinking panel (round=1); Python cards stream separately below.
-    def _on_thought_start():
-        say({"type": "thought_start", "round": 1, "source": "python_sympy"})
-
-    def _on_thought_delta(s):
-        if s:
-            say({"type": "thought_delta", "round": 1, "source": "python_sympy", "text": s})
-
-    def _on_thought_end():
-        say({"type": "thought_end", "round": 1, "source": "python_sympy"})
-
-    def _make_live_code_cb(turn_idx):
+    def _make_live_code_cb(r, turn_key):
         pending = []
         started = [False]
 
@@ -2125,76 +2353,112 @@ def _run_m01_pipeline(question: str, sess, tok, say, usage_dict):
             joined = "".join(pending)
             if not started[0]:
                 if not joined.strip():
-                    return  # do not create a Python card for bare newlines before code
+                    return  # never open a Python card for bare newlines/spaces
                 started[0] = True
-                say({"type": "code_start", "round": 1, "turn": turn_idx, "source": "python_sympy"})
+                say({"type": "code_start", "round": r, "turn": turn_key, "source": "python_sympy"})
                 pending.clear()
-                say({"type": "delta", "round": 1, "turn": turn_idx, "text": joined, "source": "python_sympy"})
+                say({"type": "delta", "round": r, "turn": turn_key, "text": joined, "source": "python_sympy"})
             else:
                 pending.clear()
-                say({"type": "delta", "round": 1, "turn": turn_idx, "text": piece, "source": "python_sympy"})
+                say({"type": "delta", "round": r, "turn": turn_key, "text": piece, "source": "python_sympy"})
 
         return emit
 
-    # Turn 0: stream thought to Thinking panel, then code live into a lazy-created Python card
-    say({"type": "round_start", "round": 1, "label": "编写 Python / SymPy 代码", "source": "python_sympy"})
-    say({"type": "stage", "round": 1, "stage": "thinking", "label": "AI 正在思考…", "source": "python_sympy"})
-    splitter0 = _M01ThoughtSplitter(_on_thought_start, _on_thought_delta, _on_thought_end, _make_live_code_cb(0))
-    g, txt = _m01_generate_tokens(sess, tok, ctx, 192, on_piece=splitter0.feed)
-    splitter0.flush()
-    tot_prompt_tok += len(ctx)
-    tot_gen_tok += len(g)
-    code = _m01_extract_code(txt)
+    while assistant_round < max_turns:
+        assistant_round += 1
+        r = assistant_round
+        turn_key = tool_calls
+        label = ("第 1 步：思考并编写 Python / SymPy 代码" if r == 1 else f"第 {r} 步：根据上一步结果继续推理")
+        say({"type": "round_start", "round": r, "label": label, "source": "python_sympy"})
+        say({"type": "stage", "round": r, "stage": "thinking", "label": "AI 正在思考…", "source": "python_sympy"})
 
-    if code is not None:
-        _exec_and_record(1, 0, g, txt, code)
-        # Turn 1: stream the post-tool thought line live into Thinking; buffer code until we know it is code
-        say({"type": "stage", "round": 1, "stage": "verifying", "label": "SymPy 计算完成，模型正在核对结果…", "source": "python_sympy"})
-        t1_code_parts = []
-        splitter1 = _M01ThoughtSplitter(_on_thought_start, _on_thought_delta, _on_thought_end,
-                                        lambda s: t1_code_parts.append(s))
-        g1, t1 = _m01_generate_tokens(sess, tok, ctx, 192, on_piece=splitter1.feed)
-        splitter1.flush()
+        def _on_thought_start(rr=r):
+            say({"type": "thought_start", "round": rr, "source": "python_sympy"})
+
+        def _on_thought_delta(s, rr=r):
+            if s:
+                say({"type": "thought_delta", "round": rr, "source": "python_sympy", "text": s})
+
+        def _on_thought_end(rr=r):
+            say({"type": "thought_end", "round": rr, "source": "python_sympy"})
+
+        parser = _M01StepStreamParser(_on_thought_start, _on_thought_delta, _on_thought_end,
+                                      _make_live_code_cb(r, turn_key))
+        ctx = current_context()
+        g, txt = _m01_generate_tokens(sess, tok, ctx, step_max_new, on_piece=parser.feed, ctx_limit=ctx_limit)
+        parser.flush()
         tot_prompt_tok += len(ctx)
-        tot_gen_tok += len(g1)
-        code1 = _m01_extract_code(t1)
-        if code1 is not None:
-            say({"type": "code_start", "round": 1, "turn": 1, "source": "python_sympy"})
-            say({"type": "delta", "round": 1, "turn": 1, "text": "".join(t1_code_parts) or code1, "source": "python_sympy"})
-            _exec_and_record(1, 1, g1, t1, code1)
-            say({"type": "stage", "round": 1, "stage": "verifying", "label": "正在根据 SymPy 运行结果整理最终答案…", "source": "python_sympy"})
-            g2, t2 = _m01_generate_tokens(sess, tok, ctx, 80, on_piece=None)
-            tot_prompt_tok += len(ctx)
-            tot_gen_tok += len(g2)
-            m_end_th = re.match(r"^\s*(?:思路|思考)\s*[:：]\s*([^\n]+)", t2)
+        tot_gen_tok += len(g)
+        code = _m01_extract_code(txt)
+
+        if code is not None and tool_calls < max_tool_calls:
+            fb, ok, timed_out = worker.exec_code(code, timeout=4.5)
+            if ok:
+                last_ok_out = fb[len("输出: "):].strip() if fb.startswith("输出: ") else ""
+            else:
+                ever_failed = True
+            last_ok = ok
+            codes.append(code)
+            tool_trace.append({"round": r, "turn": turn_key, "thought": parser.thought_text(),
+                               "code": code, "ok": ok, "feedback": fb})
+            say({"type": "code_result", "round": r, "turn": turn_key, "code": code, "ok": ok,
+                 "feedback": fb, "timed_out": timed_out, "source": "python_sympy"})
+            tool_block = g + [end_id] + tok.encode(f"<|tool|>{fb}<|end|><|assistant|>", add_special_tokens=False).ids
+            turn_blocks.append(tool_block)
+            tool_calls += 1
+            nxt_label = ("已收到计算结果，正在整理最终答案…" if r >= 2 else "已收到计算结果，模型正在核对或继续分步…")
+            say({"type": "stage", "round": r, "stage": "verifying", "label": nxt_label, "source": "python_sympy"})
+            continue
+
+        if code is not None and tool_calls >= max_tool_calls:
+            # Step budget exhausted: close the streamed Python card gracefully and force a short final answer.
+            budget_msg = "已达到最大计算步数，此段代码未再执行；请根据上方已有计算结果直接写出最终答案"
+            say({"type": "code_result", "round": r, "turn": turn_key, "code": code, "ok": False,
+                 "feedback": budget_msg, "timed_out": False, "source": "python_sympy"})
+            tool_trace.append({"round": r, "turn": turn_key, "thought": parser.thought_text(),
+                               "code": code, "ok": False, "feedback": budget_msg})
+            turn_blocks.append(g + [end_id] + tok.encode(f"<|tool|>{budget_msg}<|end|><|assistant|>",
+                                                        add_special_tokens=False).ids)
+            tail_ctx = current_context()
+            g_fin, t_fin = _m01_generate_tokens(sess, tok, tail_ctx, 80, on_piece=None, ctx_limit=ctx_limit)
+            tot_prompt_tok += len(tail_ctx)
+            tot_gen_tok += len(g_fin)
+            m_end_th = re.match(r"^\s*(?:思路|思考)\s*[:：]\s*([^\n]+)", t_fin or "")
             if m_end_th and m_end_th.group(1).strip():
-                _m01_emit_thought_text(say, 1, m_end_th.group(1))
-            final_text = t2
+                _m01_emit_thought_text(say, r, m_end_th.group(1))
+            final_text = t_fin or ""
         else:
-            final_text = t1
-    else:
-        final_text = txt
+            # Model emitted no code: this is the closing answer segment (`答：...` or thought + `答：...`).
+            final_text = txt
+        break
+
+    if not final_text.strip() and _m01_valid_numeric_answer(last_ok_out):
+        final_text = f"答：{last_ok_out}"
 
     ans = _m01_extract_answer(final_text)
-    copied_stdout = False
     used_stdout_fallback = False
     if (not _m01_valid_numeric_answer(ans)) and _m01_valid_numeric_answer(last_ok_out):
         ans = last_ok_out.strip()
-        copied_stdout = True
         used_stdout_fallback = True
-    elif _m01_valid_numeric_answer(ans) and last_ok_out:
-        p_nums = re.findall(r"-?\d+(?:/\d+)?", ans)
-        o_nums = re.findall(r"-?\d+(?:/\d+)?", last_ok_out)
-        copied_stdout = bool(o_nums) and p_nums == o_nums
     if not _m01_valid_numeric_answer(ans):
         ans = None
 
-    say({"type": "final", "answer": ans, "verified": True if copied_stdout else (None if ans is not None else False),
+    if ans is None:
+        verified = False
+    elif used_stdout_fallback:
+        verified = True
+    elif _m01_valid_numeric_answer(last_ok_out):
+        verified = bool(_m01_answers_agree(ans, last_ok_out))
+    else:
+        verified = None
+
+    say({"type": "final", "answer": ans, "verified": verified,
          "self_corrected": bool(ever_failed and last_ok), "rounds": len(tool_trace) or 1,
          "reason": None if ans is not None else "no_valid_numeric_answer",
          "answer_note": ("fallback_to_tool_stdout" if used_stdout_fallback else None),
          "candidate_answer": None,
-         "source": "python_sympy", "python_code": codes[-1] if codes else None,
+         "source": "python_sympy", "prompt_mode": prompt_mode, "tool_mode": prompt_mode,
+         "python_code": codes[-1] if codes else None,
          "code_blocks": codes, "tool_feedback": last_ok_out or None, "tool_trace": tool_trace,
          "raw_answer_text": final_text[:800], "usage": u()})
 
@@ -2771,7 +3035,7 @@ def pick_from_verify(v: dict):
 
 
 def run_inference(question: str, mode: str = "v2", emit=None):
-    mode = mode if mode in ("v2", "single", "raw") else "v2"
+    mode = mode if mode in ("v2", "single", "raw", "interleave", "tool") else "v2"
     sess, sp = _session, _sp
     cur_mid = _loaded_model_id or _active_model_id
     mcfg = catalog().get(cur_mid, {})
@@ -2817,8 +3081,11 @@ def run_inference(question: str, mode: str = "v2", emit=None):
         return
 
     if profile == "m01":
-        _run_m01_pipeline(question, sess, sp, say, usage_dict)
+        m01_pm = mode if mode in ("interleave", "tool") else None
+        _run_m01_pipeline(question, sess, sp, say, usage_dict, prompt_mode=m01_pm)
         return
+    if mode in ("interleave", "tool"):
+        mode = "v2"
 
     if mode == "raw":
         zh = bool(re.search(r"[\u4e00-\u9fff]", question))
@@ -3279,6 +3546,7 @@ html[data-theme="light"] .klist{color:#475467}
         <button class="btn ghost sm" id="stopBtn" style="display:none">停止</button>
         <select id="modelSel" title="切换推理模型（切换时先释放旧模型内存）">
           <option value="m01-pilot">NLA-M0.1-flash-preview (20M)</option>
+          <option value="m01-interleave">NLA-M0.1-Interleave (20M)</option>
           <option value="95m-s9">NLA-v2.4-Pro (95M)</option>
           <option value="95m-v2">NLA-v2.3-Pro (95M)</option>
         </select>
@@ -3633,7 +3901,7 @@ function addAssistantCard(){
         <details class="think" open><summary><span class="brain-ico">${BRAIN_ICON}</span><span>Thinking</span><span class="chev">›</span></summary><div class="think-body"></div></details>
         <div class="ver-slot"></div>`;
       st.slot.appendChild(div);
-      rounds[r]={attHead:div.querySelector(".att-head"), badge:div.querySelector(".att-badge"),
+      rounds[r]={attDiv:div, attHead:div.querySelector(".att-head"), badge:div.querySelector(".att-badge"),
                  body:div.querySelector(".think-body"), think:div.querySelector(".think"), ver:div.querySelector(".ver-slot"),
                  text:"", toolRow:null, toolExpr:"", inThought:false, isM01:false};
       rounds[r].think.open=thinkOpenPref();
@@ -3668,15 +3936,24 @@ function addAssistantCard(){
     return rec;
   }
 
+  function syncM01Visibility(R){
+    if(!R.isM01) return;
+    if(R.attHead) R.attHead.style.display="none";
+    const hasCode=Object.keys(R.codeBoxes||{}).length>0;
+    const hasText=!!(R.text||"").trim();
+    if(R.attDiv) R.attDiv.style.display=(hasCode||hasText||R.toolRow)?"":"none";
+  }
+
   function apply(ev,persist){
     if(ev.type==="round_start"){
       lastRound=ev.round; const R=ensureRound(ev.round);
-      if(ev.source==="python_sympy") R.isM01=true;
+      if(ev.source==="python_sympy"){ R.isM01=true; if(R.attHead) R.attHead.style.display="none"; }
       st.st.textContent=ev.label||"";
     }else if(ev.type==="code_start"){
       const R=ensureRound(ev.round||1);
       if(ev.source==="python_sympy") R.isM01=true;
       if(R.attHead) R.attHead.style.display="none";
+      syncM01Visibility(R);
       const cb=ensureCodeBox(R,ev.turn||0);
       cb.raw=""; cb.pre.textContent=""; cb.out.style.display="none";
       cb.st.innerHTML=""; cb.st.className="ai-code-st";
@@ -3692,6 +3969,7 @@ function addAssistantCard(){
       cb.pre.textContent=ev.code||cleanCodePreview(cb.raw);
       cb.st.innerHTML=ev.ok?CHECK_ICON:CROSS_ICON;
       cb.st.className="ai-code-st "+(ev.ok?"ok":"err");
+      syncM01Visibility(R);
       cb.out.style.display="block";
       cb.out.className="ai-code-out "+(ev.ok?"ok":"err");
       cb.out.innerHTML=`<div class="ai-code-out-label">output</div><pre class="ai-code-out-pre"></pre>`;
@@ -3724,6 +4002,7 @@ function addAssistantCard(){
       R.text=(R.text||"")+(ev.text||"");
       R.think.style.display=""; R.think.classList.remove("typing");
       R.body.textContent=R.text;
+      syncM01Visibility(R);
       R.body.classList.add("typing");
       R.body.scrollTop=R.body.scrollHeight;
     }else if(ev.type==="thought_end"){
@@ -3769,6 +4048,7 @@ function addAssistantCard(){
         R.activeCode=null; R.inThought=false;
         R.think.classList.remove("typing"); R.body.classList.remove("typing");
         if((R.text||"").trim()){ R.think.style.display=""; }else{ R.think.style.display="none"; }
+        syncM01Visibility(R);
       }
       st.spin.style.display="none"; st.st.textContent=ev.answer==null?"未得出有效答案":(ev.self_corrected?"Completed · Self-corrected":"Completed");
       if(ev.usage&&ev.usage.elapsedMs!=null) st.liveTime.textContent="用时 "+fmtDur(ev.usage.elapsedMs);
@@ -4751,11 +5031,16 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             final_box = []
             verbose_trace = bool(isinstance(body, dict) and body.get("verbose_trace"))
-            batch = {"round": None, "parts": [], "chars": 0, "last": time.time()}
+            batch = {"round": None, "turn": None, "source": None, "parts": [], "chars": 0, "last": time.time()}
 
             def flush_delta():
                 if batch["parts"]:
-                    self._sse({"type": "delta", "round": batch["round"], "text": "".join(batch["parts"])})
+                    out_ev = {"type": "delta", "round": batch["round"], "text": "".join(batch["parts"])}
+                    if batch["turn"] is not None:
+                        out_ev["turn"] = batch["turn"]
+                    if batch["source"] is not None:
+                        out_ev["source"] = batch["source"]
+                    self._sse(out_ev)
                     batch["parts"] = []
                     batch["chars"] = 0
                 batch["last"] = time.time()
@@ -4766,9 +5051,12 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if ev.get("type") == "delta":
                     r = ev.get("round", 1)
-                    if batch["parts"] and r != batch["round"]:
+                    t = ev.get("turn")
+                    if batch["parts"] and (r != batch["round"] or t != batch["turn"]):
                         flush_delta()
                     batch["round"] = r
+                    batch["turn"] = t
+                    batch["source"] = ev.get("source")
                     batch["parts"].append(ev.get("text") or "")
                     batch["chars"] += len(ev.get("text") or "")
                     if batch["chars"] >= 32 or (batch["parts"] and time.time() - batch["last"] >= 0.14):
