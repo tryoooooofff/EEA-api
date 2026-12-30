@@ -65,7 +65,7 @@ jobs:
           fi
           COT_CREATED=$(gh run view "$COT_RUN_ID" -R "$REPO" --json createdAt --jq .createdAt)
           RL_COUNT=$(gh run list -R "$REPO" --workflow m01-rl.yml --limit 50 \
-            --json createdAt --jq --arg t "$COT_CREATED" '[.[] | select(.createdAt > $t)] | length')
+            --json createdAt --jq "[.[] | select(.createdAt > \"$COT_CREATED\")] | length")
           if [ "$RL_COUNT" -gt 0 ]; then
             echo "RL already launched after CoT started ($RL_COUNT run(s)); skip."
             echo "ready=false" >> "$GITHUB_OUTPUT"
