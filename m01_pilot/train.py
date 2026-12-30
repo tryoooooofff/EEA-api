@@ -212,7 +212,7 @@ def lr_multiplier(elapsed_sec: float, total_horizon_sec: float, warmup_ratio: fl
     return min_ratio + (1.0 - min_ratio) * cosine
 
 
-ALLOWED_DATA_VERSIONS = (DATA_VERSION, "m01-cot-v1", "m01-cot-interleave-v1", "m01-cot-ah-v1", "m01-cot-ah2-v1")
+ALLOWED_DATA_VERSIONS = (DATA_VERSION, "m01-cot-v1", "m01-cot-interleave-v1", "m01-cot-ah-v1", "m01-cot-ah2-v1", "m01-cot-ah3-v1")
 
 
 class BlockLoader:

@@ -40,7 +40,7 @@ on:
         type: string
         default: ""
       reuse_data:
-        description: "1=若本 release_tag 已有 m01-cot-v1 / m01-cot-ah-v1 / m01-cot-ah2-v1 数据集则直接复用（用于提前生成并人工审查语料）；0=总是重新生成"
+        description: "1=若本 release_tag 已有 m01-cot-v1 / m01-cot-ah-v1 / m01-cot-ah2-v1 / m01-cot-ah3-v1 数据集则直接复用（用于提前生成并人工审查语料）；0=总是重新生成"
         type: string
         default: "1"
 
@@ -111,7 +111,7 @@ jobs:
               mkdir -p /tmp/cotchk
               if gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
                     -p data_manifest.json -D /tmp/cotchk --clobber 2>/dev/null && \
-                 python3 -c "import json,sys; sys.exit(0 if json.load(open('/tmp/cotchk/data_manifest.json')).get('data_version') in ('m01-cot-v1','m01-cot-ah-v1','m01-cot-ah2-v1') else 1)"; then
+                 python3 -c "import json,sys; sys.exit(0 if json.load(open('/tmp/cotchk/data_manifest.json')).get('data_version') in ('m01-cot-v1','m01-cot-ah-v1','m01-cot-ah2-v1','m01-cot-ah3-v1') else 1)"; then
                 echo "Reusing pre-generated CoT dataset from Release $RELEASE_TAG..."
                 gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
                   -p train_ids.bin -p train_mask.bin -p tokenizer.json -p data_manifest.json \
