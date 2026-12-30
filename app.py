@@ -89,20 +89,6 @@ DEFAULT_MODEL_CATALOG = {
         "max_new_tokens": 192,
         "ctx_len": 512,
     },
-    "m01-interleave": {
-        "label": "NLA-M0.1-Interleave (20M)",
-        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-interleave-cot/m01_model_int8.onnx",
-        "file": "m01_interleave_model_int8.onnx",
-        "tokenizer_url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-interleave-cot/tokenizer.json",
-        "tokenizer_file": "m01_interleave_tokenizer.json",
-        "profile": "m01",
-        "m01_prompt_mode": "interleave",
-        "m01_ctx_tokens": 1024,
-        "m01_step_max_new": 224,
-        "m01_max_tool_calls": 6,
-        "max_new_tokens": 224,
-        "ctx_len": 1024,
-    },
     "95m-v2": {
         "label": "NLA-v2.3-Pro (95M)",
         "url": "https://github.com/tryoooooofff/EEA-api/releases/download/v95m-s5/model95m.onnx",
@@ -3567,7 +3553,6 @@ html[data-theme="light"] .klist{color:#475467}
         <button class="btn ghost sm" id="stopBtn" style="display:none">停止</button>
         <select id="modelSel" title="切换推理模型（切换时先释放旧模型内存）">
           <option value="m01-pilot">NLA-M0.1-flash-preview (20M)</option>
-          <option value="m01-interleave">NLA-M0.1-Interleave (20M)</option>
           <option value="95m-s9">NLA-v2.4-Pro (95M)</option>
           <option value="95m-v2">NLA-v2.3-Pro (95M)</option>
         </select>
