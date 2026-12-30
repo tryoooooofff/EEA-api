@@ -1,0 +1,59 @@
+name: M0.1 evaluate CoT/RL checkpoint on v3 (cloud)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release holding m01_latest_pointer.json, model_asset and tokenizer.json"
+        type: string
+        default: "nla-m01-pilot-rl"
+      out_asset:
+        description: "Output eval JSON asset name"
+        type: string
+        default: "m01_eval_v3_rl.json"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: m01-eval-v3-cloud-${{ inputs.out_asset }}
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  PYTHONUNBUFFERED: "1"
+  TOKENIZERS_PARALLELISM: "false"
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install eval dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "tokenizers==0.21.4" "sympy==1.13.1" numpy
+      - name: Download checkpoint and tokenizer
+        run: |
+          mkdir -p /tmp/ev
+          gh release download "${{ inputs.release_tag }}" -R "${{ github.repository }}" \
+            -p m01_latest_pointer.json -p tokenizer.json -D /tmp/ev --clobber
+          MODEL_ASSET=$(python3 -c 'import json; print(json.load(open("/tmp/ev/m01_latest_pointer.json"))["model_asset"])')
+          echo "Model asset: $MODEL_ASSET"
+          gh release download "${{ inputs.release_tag }}" -R "${{ github.repository }}" \
+            -p "$MODEL_ASSET" -D /tmp/ev/model_w --clobber
+          cp "/tmp/ev/model_w/$MODEL_ASSET" /tmp/ev/base_model.pt
+      - name: Evaluate on benchmark v3 (290 pts, CoT protocol)
+        run: |
+          python -u -m m01_pilot.eval_v3_cot \
+            --ckpt /tmp/ev/base_model.pt --tokenizer /tmp/ev/tokenizer.json \
+            --bench m01_pilot/bench_v3.jsonl --out "/tmp/ev/${{ inputs.out_asset }}" --threads 4
+      - name: Upload eval result to Release
+        run: |
+          gh release upload "${{ inputs.release_tag }}" -R "${{ github.repository }}" \
+            "/tmp/ev/${{ inputs.out_asset }}" --clobber
