@@ -1573,9 +1573,14 @@ def _m01_user_text(question: str) -> str:
 
 
 class _M01ThoughtStrip:
-    """Stream-filter that hides the leading '思路: ...' line from the UI while keeping it in model context."""
-    def __init__(self, emit):
-        self.emit = emit
+    """Split a leading '思路: ...' line out of streamed generation.
+
+    The thought line goes to the Thinking panel (like v2.3), the rest goes to the Python code card.
+    Model context is untouched: callers keep the raw generated tokens in ctx.
+    """
+    def __init__(self, emit_code, emit_thought):
+        self.emit_code = emit_code
+        self.emit_thought = emit_thought
         self.buf = ""
         self.done = False
 
@@ -1584,15 +1589,18 @@ class _M01ThoughtStrip:
         if self.done:
             out, self.buf = self.buf, ""
             if out:
-                self.emit(out)
+                self.emit_code(out)
             return
-        if re.match(r"^\s*思路\s*[:：]", self.buf):
-            if "\n" in self.buf:
-                self.buf = self.buf.split("\n", 1)[1]
-                self.done = True
-                if self.buf:
-                    out, self.buf = self.buf, ""
-                    self.emit(out)
+        m = re.match(r"^\s*(思路\s*[:：][^\n]*)(\n?)", self.buf)
+        if m:
+            if not m.group(2):
+                return  # wait for the full thought line
+            self.emit_thought(m.group(1).strip())
+            self.buf = self.buf[m.end():]
+            self.done = True
+            if self.buf:
+                out, self.buf = self.buf, ""
+                self.emit_code(out)
             return
         stripped = self.buf.lstrip()
         if len(stripped) <= 2 and "思路".startswith(stripped):
@@ -1600,15 +1608,18 @@ class _M01ThoughtStrip:
         self.done = True
         out, self.buf = self.buf, ""
         if out:
-            self.emit(out)
+            self.emit_code(out)
 
     def flush(self):
         if self.buf:
             out, self.buf = self.buf, ""
             if not self.done:
-                out = re.sub(r"^\s*思路\s*[:：][^\n]*\n?", "", out, count=1)
+                m = re.match(r"^\s*(思路\s*[:：][^\n]*)\n?", out)
+                if m:
+                    self.emit_thought(m.group(1).strip())
+                    out = out[m.end():]
             if out:
-                self.emit(out)
+                self.emit_code(out)
 
 
 def _m01_extract_code(text: str):
@@ -1995,7 +2006,10 @@ def _run_m01_pipeline(question: str, sess, tok, say, usage_dict):
     say({"type": "round_start", "round": 1, "label": "编写 Python / SymPy 代码"})
     say({"type": "stage", "round": 1, "stage": "thinking", "label": "AI 正在编写 Python 代码…"})
     say({"type": "code_start", "round": 1, "turn": 0})
-    thought_strip = _M01ThoughtStrip(lambda s: say({"type": "delta", "round": 1, "text": s}))
+    thought_strip = _M01ThoughtStrip(
+        lambda s: say({"type": "delta", "round": 1, "text": s}),
+        lambda s: say({"type": "thought", "round": 1, "text": s}),
+    )
     g, txt = _m01_generate_tokens(sess, tok, ctx, 192, on_piece=thought_strip.feed)
     thought_strip.flush()
     tot_prompt_tok += len(ctx)
@@ -2014,7 +2028,13 @@ def _run_m01_pipeline(question: str, sess, tok, say, usage_dict):
             lbl2 = "根据报错修正 Python 代码" if not last_ok else "补充代码计算"
             say({"type": "round_start", "round": 2, "label": lbl2})
             say({"type": "code_start", "round": 2, "turn": 1})
-            say({"type": "delta", "round": 2, "text": re.sub(r"^\s*思路\s*[:：][^\n]*\n?", "", t1, count=1)})
+            m_th2 = re.match(r"^\s*(思路\s*[:：][^\n]*)\n?", t1)
+            if m_th2:
+                say({"type": "thought", "round": 2, "text": m_th2.group(1).strip()})
+                t1_code = t1[m_th2.end():]
+            else:
+                t1_code = t1
+            say({"type": "delta", "round": 2, "text": t1_code})
             _exec_and_record(2, 1, g1, t1, code1)
             say({"type": "stage", "round": 2, "stage": "verifying", "label": "正在根据 SymPy 运行结果整理最终答案…"})
             g2, t2 = _m01_generate_tokens(sess, tok, ctx, 80, on_piece=None)
@@ -3531,7 +3551,8 @@ function addAssistantCard(){
       cb.raw=""; cb.pre.textContent=""; cb.out.style.display="none";
       cb.st.innerHTML=""; cb.st.className="ai-code-st";
       R.activeCode=cb;
-      R.think.classList.remove("typing"); R.think.style.display="none";
+      R.think.classList.remove("typing");
+      R.think.style.display=(R.text||"").trim()?"":"none";
       st.st.textContent=T("AI 正在编写 Python 代码…","AI is writing Python code…");
     }else if(ev.type==="code_result"){
       const R=ensureRound(ev.round||1);
@@ -3558,6 +3579,10 @@ function addAssistantCard(){
       }else{
         R.text+=ev.text||""; R.body.textContent=displayText(R.text,curQuestion); R.body.scrollTop=R.body.scrollHeight;
       }
+    }else if(ev.type==="thought"){
+      const R=ensureRound(ev.round||1);
+      R.text=(R.text||"")+(ev.text||"")+"\n"; R.body.textContent=displayText(R.text,curQuestion);
+      R.think.style.display=""; R.think.classList.remove("typing"); R.body.scrollTop=R.body.scrollHeight;
     }else if(ev.type==="attempt_text"){
       const R=ensureRound(ev.round);
       R.text=ev.text||""; R.body.textContent=displayText(R.text,curQuestion); R.body.scrollTop=R.body.scrollHeight;
