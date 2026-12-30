@@ -1572,6 +1572,45 @@ def _m01_user_text(question: str) -> str:
     )
 
 
+class _M01ThoughtStrip:
+    """Stream-filter that hides the leading '思路: ...' line from the UI while keeping it in model context."""
+    def __init__(self, emit):
+        self.emit = emit
+        self.buf = ""
+        self.done = False
+
+    def feed(self, s):
+        self.buf += s or ""
+        if self.done:
+            out, self.buf = self.buf, ""
+            if out:
+                self.emit(out)
+            return
+        if re.match(r"^\s*思路\s*[:：]", self.buf):
+            if "\n" in self.buf:
+                self.buf = self.buf.split("\n", 1)[1]
+                self.done = True
+                if self.buf:
+                    out, self.buf = self.buf, ""
+                    self.emit(out)
+            return
+        stripped = self.buf.lstrip()
+        if len(stripped) <= 2 and "思路".startswith(stripped):
+            return
+        self.done = True
+        out, self.buf = self.buf, ""
+        if out:
+            self.emit(out)
+
+    def flush(self):
+        if self.buf:
+            out, self.buf = self.buf, ""
+            if not self.done:
+                out = re.sub(r"^\s*思路\s*[:：][^\n]*\n?", "", out, count=1)
+            if out:
+                self.emit(out)
+
+
 def _m01_extract_code(text: str):
     m = re.search(r"```(?:python|py)?\s*\n(.*?)```", text or "", re.DOTALL)
     if m:
@@ -1956,7 +1995,9 @@ def _run_m01_pipeline(question: str, sess, tok, say, usage_dict):
     say({"type": "round_start", "round": 1, "label": "编写 Python / SymPy 代码"})
     say({"type": "stage", "round": 1, "stage": "thinking", "label": "AI 正在编写 Python 代码…"})
     say({"type": "code_start", "round": 1, "turn": 0})
-    g, txt = _m01_generate_tokens(sess, tok, ctx, 192, on_piece=lambda s: say({"type": "delta", "round": 1, "text": s}))
+    thought_strip = _M01ThoughtStrip(lambda s: say({"type": "delta", "round": 1, "text": s}))
+    g, txt = _m01_generate_tokens(sess, tok, ctx, 192, on_piece=thought_strip.feed)
+    thought_strip.flush()
     tot_prompt_tok += len(ctx)
     tot_gen_tok += len(g)
     code = _m01_extract_code(txt)
@@ -1973,7 +2014,7 @@ def _run_m01_pipeline(question: str, sess, tok, say, usage_dict):
             lbl2 = "根据报错修正 Python 代码" if not last_ok else "补充代码计算"
             say({"type": "round_start", "round": 2, "label": lbl2})
             say({"type": "code_start", "round": 2, "turn": 1})
-            say({"type": "delta", "round": 2, "text": t1})
+            say({"type": "delta", "round": 2, "text": re.sub(r"^\s*思路\s*[:：][^\n]*\n?", "", t1, count=1)})
             _exec_and_record(2, 1, g1, t1, code1)
             say({"type": "stage", "round": 2, "stage": "verifying", "label": "正在根据 SymPy 运行结果整理最终答案…"})
             g2, t2 = _m01_generate_tokens(sess, tok, ctx, 80, on_piece=None)
@@ -3461,7 +3502,7 @@ function addAssistantCard(){
   }
 
   function cleanCodePreview(t){
-    return String(t||"").replace(/^\s*思路\s*[:：][^\n]*\n?/,"").replace(/^```(?:python|py)?\s*\n?/i,"").replace(/```\s*$/,"").replace(/<\|end\|>/g,"");
+    return String(t||"").replace(/(?:^\s*思路\s*[:：][^\n]*\n?)+/,"").replace(/^```(?:python|py)?\s*\n?/i,"").replace(/```\s*$/,"").replace(/<\|end\|>/g,"");
   }
   function ensureCodeBox(R,turnKey){
     const k=turnKey==null?0:turnKey;
