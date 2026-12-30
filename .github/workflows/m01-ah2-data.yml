@@ -1,0 +1,78 @@
+name: NLA-M0.1-flash-preview formula-relation CoT data pre-generation
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "第二轮反幻觉（公式选择/条件关系）数据 Release tag"
+        type: string
+        default: "nla-m01-pilot-ah2"
+      base_release:
+        description: "提供 v2 tokenizer 的 Release"
+        type: string
+        default: "nla-m01-pilot-v2"
+      data_tokens:
+        description: "混合数据集目标 token 数"
+        type: string
+        default: "40000000"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nla-m01-ah2-data-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
+  BASE_RELEASE: ${{ inputs.base_release }}
+  TOKENIZERS_PARALLELISM: "false"
+
+jobs:
+  gen-data:
+    name: generate-formula-relation-data
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PYTHONUNBUFFERED: "1"
+      DATA_TOKENS: ${{ inputs.data_tokens }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install data generation dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "tokenizers==0.21.4" "sympy==1.13.1" numpy
+
+      - name: Ensure Release exists
+        run: |
+          nproc && free -h || true
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" >/dev/null 2>&1 || \
+            gh release create "$RELEASE_TAG" -R "${{ github.repository }}" \
+              --title "NLA-M0.1-flash-preview formula-relation CoT SFT (20M CPU)" \
+              --notes "Round-2 anti-hallucination dataset: formula selection / condition relations + refusal + distractor + CoT replay."
+
+      - name: Generate mixed formula-relation dataset with v2 tokenizer
+        run: |
+          mkdir -p /tmp/cotah2
+          gh release download "$BASE_RELEASE" -R "${{ github.repository }}" \
+            -p tokenizer.json -D /tmp/cotah2 --clobber
+          python -u -m m01_pilot.gen_cot_ah2 --out_dir /tmp/cotah2 \
+            --tokenizer_path /tmp/cotah2/tokenizer.json \
+            --target_tokens "$DATA_TOKENS" --workers 4
+          cat /tmp/cotah2/data_manifest.json
+          ls -lh /tmp/cotah2
+
+      - name: Upload mixed dataset to Release (manifest last)
+        run: |
+          gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+            /tmp/cotah2/train_ids.bin /tmp/cotah2/train_mask.bin \
+            /tmp/cotah2/tokenizer.json /tmp/cotah2/relation_samples.json --clobber
+          gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+            /tmp/cotah2/data_manifest.json --clobber
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" --json assets --jq '.assets[] | [.name, .size] | @tsv'
