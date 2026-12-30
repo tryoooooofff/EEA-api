@@ -1,0 +1,93 @@
+name: NLA-M0.1 Interleaved Think+Tool SFT data pre-generation
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "交错数据产物 Release tag（独立于 nla-m01-pilot / nla-m01-pilot-cot，不影响线上模型）"
+        type: string
+        default: "nla-m01-pilot-interleave"
+      base_release:
+        description: "提供 v2 tokenizer（16384 词表）的 Release"
+        type: string
+        default: "nla-m01-pilot-v2"
+      data_tokens:
+        description: "交错数据集目标 token 数（4 核 CPU 实测约 48 万 tok/s，40M 约 1.5~3 分钟）"
+        type: string
+        default: "40000000"
+      seq_len:
+        description: "训练序列块长 seq_len（注意 train.py 需同步支持该 seq_len；1024 需 max_seq_len 同步为 1024）"
+        type: string
+        default: "1024"
+      single_ratio:
+        description: "单步保比例样本占比（其余为多步交错样本）"
+        type: string
+        default: "0.40"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nla-m01-interleave-data-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
+  BASE_RELEASE: ${{ inputs.base_release }}
+  DATA_TOKENS: ${{ inputs.data_tokens }}
+  SEQ_LEN: ${{ inputs.seq_len }}
+  SINGLE_RATIO: ${{ inputs.single_ratio }}
+  TOKENIZERS_PARALLELISM: "false"
+
+jobs:
+  gen-data:
+    name: generate-interleaved-data
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install data generation dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "tokenizers==0.21.4" "sympy==1.13.1" numpy
+
+      - name: Ensure Release exists
+        run: |
+          nproc && free -h || true
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" >/dev/null 2>&1 || \
+            gh release create "$RELEASE_TAG" -R "${{ github.repository }}" \
+              --title "NLA-M0.1 Interleaved Think+Tool SFT dataset" \
+              --notes "Interleaved think -> code -> tool -> think trajectories for NLA-M0.1 warm-start SFT. Final '答：' always equals last tool stdout. Tokenizer unchanged (v2, 16384)."
+
+      - name: Download v2 tokenizer and run unit-test gate
+        run: |
+          mkdir -p /tmp/interdata
+          gh release download "$BASE_RELEASE" -R "${{ github.repository }}" \
+            -p tokenizer.json -D /tmp/interdata --clobber
+          TOKENIZER_JSON=/tmp/interdata/tokenizer.json python -m unittest m01_pilot.test_gen_cot_interleaved -v
+
+      - name: Generate interleaved SFT dataset
+        run: |
+          python -u -m m01_pilot.gen_cot_interleaved --out_dir /tmp/interdata \
+            --tokenizer_path /tmp/interdata/tokenizer.json \
+            --target_tokens "$DATA_TOKENS" --seq_len "$SEQ_LEN" \
+            --single_ratio "$SINGLE_RATIO" --workers 4
+          cat /tmp/interdata/data_manifest.json
+          ls -lh /tmp/interdata
+
+      - name: Upload interleaved dataset to Release (manifest last)
+        run: |
+          gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+            /tmp/interdata/train_ids.bin /tmp/interdata/train_mask.bin \
+            /tmp/interdata/tokenizer.json /tmp/interdata/cot_interleaved_samples.json --clobber
+          gh release upload "$RELEASE_TAG" -R "${{ github.repository }}" \
+            /tmp/interdata/data_manifest.json --clobber
+          gh release view "$RELEASE_TAG" -R "${{ github.repository }}" --json assets --jq '.assets[] | [.name, .size] | @tsv'
