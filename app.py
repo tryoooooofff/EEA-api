@@ -3080,26 +3080,26 @@ details.tool-call summary:hover{color:#c7d4ea}
 details.tool-call summary::-webkit-details-marker{display:none}
 details.tool-call summary .calc-ico{display:inline-flex;align-items:center;color:#8b97ab}
 details.tool-call summary .chev{margin-left:2px;font-size:11px;color:#5d6d88;transition:.15s}
-.ai-code-wrap{margin:6px 0 4px}
-details.ai-code-box{border:1px solid #263656;border-radius:10px;background:#0b111d;overflow:hidden;margin-bottom:6px}
-details.ai-code-box summary.ai-code-head{display:flex;align-items:center;gap:6px;padding:7px 11px;background:#101827;font-size:12px;color:#c7d4ea;cursor:pointer;list-style:none;user-select:none}
+.ai-code-wrap{margin:4px 0 2px}
+details.ai-code-box{border:0;background:transparent;margin-bottom:6px}
+details.ai-code-box summary.ai-code-head{cursor:pointer;padding:3px 0;font-size:12px;color:#8b97ab;font-weight:500;list-style:none;display:inline-flex;align-items:center;gap:6px;user-select:none}
 details.ai-code-box summary.ai-code-head::-webkit-details-marker{display:none}
-details.ai-code-box summary.ai-code-head:hover{color:#e8f1ff}
-details.ai-code-box[open] summary.ai-code-head{border-bottom:1px solid #1d2a44}
-.ai-code-ico{display:inline-flex;align-items:center;color:#7dd3fc}
-.ai-code-lang{font-weight:600;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-.ai-code-st{display:inline-flex;align-items:center;margin-left:1px;font-size:12px;line-height:1;color:#93c5fd}
+details.ai-code-box summary.ai-code-head:hover{color:#c7d4ea}
+.ai-code-ico{display:inline-flex;align-items:center;color:#8b97ab}
+.ai-code-lang{font-weight:500}
+.ai-code-st{display:inline-flex;align-items:center;font-size:12px;line-height:1;color:#8b97ab}
+.ai-code-st:empty{display:none}
+.ai-code-st svg{width:12px;height:12px}
 .ai-code-st.ok{color:#4ade80}
 .ai-code-st.err{color:#f87171}
-details.ai-code-box summary.ai-code-head .chev{margin-left:auto;font-size:11px;color:#5d6d88;transition:.15s}
+details.ai-code-box summary.ai-code-head .chev{margin-left:2px;font-size:11px;color:#5d6d88;transition:.15s}
 details.ai-code-box[open] summary.ai-code-head .chev{transform:rotate(90deg)}
-.ai-code-pre{margin:0;padding:11px 13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.6;color:#e2e8f0;overflow-x:auto;white-space:pre}
-.ai-code-out{border-top:1px solid #1d2a44;padding:8px 12px;background:#0d1622}
-.ai-code-out.ok{background:rgba(16,185,129,.07)}
-.ai-code-out.err{background:rgba(239,68,68,.08)}
-.ai-code-out-label{font-size:11px;font-weight:600;color:#8b97ab;margin-bottom:4px}
-.ai-code-out-pre{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.55;white-space:pre-wrap;word-break:break-word;color:#d1fae5}
-.ai-code-out.err .ai-code-out-pre{color:#fecaca}
+.ai-code-body{margin:2px 0 2px 5px;padding:2px 0 2px 12px;border-left:1px solid #1d2a44;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.65;color:#8b9bb4;white-space:pre-wrap;word-break:break-word}
+.ai-code-pre{margin:0;padding:0;font:inherit;color:#c7d4ea;white-space:pre-wrap;word-break:break-word}
+.ai-code-out{margin-top:6px;padding-top:5px;border-top:1px solid #1d2a44}
+.ai-code-out-label{font-size:11px;color:#7f8ea8;margin-bottom:2px}
+.ai-code-out-pre{margin:0;font:inherit;white-space:pre-wrap;word-break:break-word;color:#a9b8d0}
+.ai-code-out.err .ai-code-out-pre{color:#fca5a5}
 details.tool-call[open] summary .chev{transform:rotate(90deg)}
 .tool-call-body{margin:2px 0 2px 5px;padding:2px 0 2px 12px;border-left:1px solid #1d2a44;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;line-height:1.65;color:#7f8ea8;white-space:pre-wrap;word-break:break-word}
 .final{padding:12px 14px;border-radius:11px;background:#0f1b2e;border:1px solid #1f3559;font-size:16px;font-weight:600;color:#e8f1ff;word-break:break-word;white-space:pre-wrap}
@@ -3206,17 +3206,17 @@ html[data-theme="light"] .att-head{color:#475467}
 html[data-theme="light"] .att-badge{background:#eef2f8;color:#475467;border-color:#dce4f2}
 html[data-theme="light"] details.tool-call summary{color:#667085}
 html[data-theme="light"] details.tool-call summary:hover{color:#1f2937}
-html[data-theme="light"] .ai-code-box{border-color:#d5dce8;background:#f8fafc}
-html[data-theme="light"] .ai-code-head{background:#f1f5f9;border-color:#e2e8f2;color:#1f2937}
-html[data-theme="light"] .ai-code-ico{color:#2563eb}
+html[data-theme="light"] details.ai-code-box summary.ai-code-head{color:#667085}
+html[data-theme="light"] details.ai-code-box summary.ai-code-head:hover{color:#1f2937}
+html[data-theme="light"] .ai-code-ico{color:#667085}
 html[data-theme="light"] .ai-code-st.ok{color:#16a34a}
 html[data-theme="light"] .ai-code-st.err{color:#dc2626}
-html[data-theme="light"] .ai-code-pre{color:#0f172a}
-html[data-theme="light"] .ai-code-out{border-color:#e2e8f2;background:#ffffff}
-html[data-theme="light"] .ai-code-out.ok{background:#f0fdf4}
-html[data-theme="light"] .ai-code-out.err{background:#fef2f2}
-html[data-theme="light"] .ai-code-out-pre{color:#065f46}
-html[data-theme="light"] .ai-code-out.err .ai-code-out-pre{color:#991b1b}
+html[data-theme="light"] .ai-code-body{border-left-color:#e2e8f2;color:#475569}
+html[data-theme="light"] .ai-code-pre{color:#1f2937}
+html[data-theme="light"] .ai-code-out{border-top-color:#e2e8f2}
+html[data-theme="light"] .ai-code-out-label{color:#64748b}
+html[data-theme="light"] .ai-code-out-pre{color:#475569}
+html[data-theme="light"] .ai-code-out.err .ai-code-out-pre{color:#dc2626}
 html[data-theme="light"] .tool-call-body{border-left-color:#e2e8f2;color:#64748b}
 html[data-theme="light"] .final{background:#eef5ff;border-color:#c7dbff;color:#16305c}
 html[data-theme="light"] .final.failed{background:#fff1f2;border-color:#fecdd3;color:#9f1239}
@@ -3660,8 +3660,7 @@ function addAssistantCard(){
     const wrap=document.createElement("div"); wrap.className="ai-code-wrap";
     wrap.innerHTML=`<details class="ai-code-box" open>
       <summary class="ai-code-head"><span class="ai-code-ico">${CODE_ICON}</span><span class="ai-code-lang">Python</span><span class="ai-code-st"></span><span class="chev">›</span></summary>
-      <pre class="ai-code-pre"></pre>
-      <div class="ai-code-out" style="display:none"></div>
+      <div class="ai-code-body"><pre class="ai-code-pre"></pre><div class="ai-code-out" style="display:none"></div></div>
     </details>`;
     R.ver.appendChild(wrap);
     const rec={wrap, box:wrap.querySelector(".ai-code-box"), pre:wrap.querySelector(".ai-code-pre"), out:wrap.querySelector(".ai-code-out"), st:wrap.querySelector(".ai-code-st"), raw:""};
