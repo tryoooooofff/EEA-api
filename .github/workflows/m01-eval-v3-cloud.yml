@@ -11,6 +11,14 @@ on:
         description: "Output eval JSON asset name"
         type: string
         default: "m01_eval_v3_rl.json"
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        default: "nla-m01-pilot-rl"
+      out_asset:
+        type: string
+        default: "m01_eval_v3_rl.json"
 
 permissions:
   contents: write

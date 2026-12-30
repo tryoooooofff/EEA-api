@@ -1,0 +1,110 @@
+name: M0.1 anti-hallucination SFT -> RL refusal chain (cloud)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "watch=wait for AH SFT run then gate/launch RL; check=one-shot gate check"
+        type: string
+        default: "watch"
+  schedule:
+    # UTC 11:30-15:59 = CST 19:30-23:59 (fallback if the watcher job is interrupted)
+    - cron: "*/15 11-15 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: m01-ah-rl-cloud-chain
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  AH_RUN_ID: "52715962839"
+  AH_RELEASE: "nla-m01-pilot-ah"
+  RL_RELEASE: "nla-m01-pilot-ah-rl"
+
+jobs:
+  gate:
+    name: wait-for-ah-sft-and-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 400
+    outputs:
+      ready: ${{ steps.decide.outputs.ready }}
+    steps:
+      - name: Wait for AH SFT run (watch mode)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'watch' }}
+        run: |
+          for i in $(seq 1 360); do
+            ST=$(gh run view "$AH_RUN_ID" -R "${{ github.repository }}" \
+              --json status,conclusion --jq '.status+"/"+(.conclusion // "")')
+            echo "[$i] AH SFT run $AH_RUN_ID: $ST"
+            case "$ST" in
+              completed/*) break ;;
+            esac
+            sleep 60
+          done
+
+      - name: Decide whether to launch refusal RL (idempotent + score gate)
+        id: decide
+        run: |
+          REPO="${{ github.repository }}"
+          ST=$(gh run view "$AH_RUN_ID" -R "$REPO" \
+            --json status,conclusion --jq '.status+"/"+(.conclusion // "")')
+          echo "AH SFT run status: $ST"
+          if [ "$ST" != "completed/success" ]; then
+            echo "AH SFT not successful; skip."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! gh release view "$AH_RELEASE" -R "$REPO" --json assets \
+                --jq '.assets[].name' | grep -qx "m01_eval_v3_cot.json"; then
+            echo "AH v3 eval asset missing; skip."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh release download "$AH_RELEASE" -R "$REPO" -p m01_eval_v3_cot.json -D /tmp/ahchk --clobber
+          SCORE=$(python3 -c 'import json; d=json.load(open("/tmp/ahchk/m01_eval_v3_cot.json"))["metrics_display"]; print(int(d["总分"]), int(d["幻觉"]))')
+          TOTAL=$(echo "$SCORE" | awk '{print $1}')
+          HALLUC=$(echo "$SCORE" | awk '{print $2}')
+          echo "AH SFT v3: total=$TOTAL/290 halluc=$HALLUC/30 (CoT baseline: 29 / 1)"
+          AH_CREATED=$(gh run view "$AH_RUN_ID" -R "$REPO" --json createdAt --jq .createdAt)
+          RL_COUNT=$(gh run list -R "$REPO" --workflow m01-rl.yml --limit 50 \
+            --json createdAt --jq "[.[] | select(.createdAt > \"$AH_CREATED\")] | length")
+          if [ "$RL_COUNT" -gt 0 ]; then
+            echo "RL already launched after AH SFT started ($RL_COUNT run(s)); skip."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$HALLUC" -lt 5 ] && [ "$TOTAL" -lt 29 ]; then
+            echo "AH SFT did not improve hallucination enough and score dropped; skip RL for manual review."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Gate passed; launching refusal-aware RL."
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+  launch-rl:
+    name: launch-refusal-rl
+    needs: gate
+    if: ${{ needs.gate.outputs.ready == 'true' }}
+    uses: ./.github/workflows/m01-rl.yml
+    secrets: inherit
+    with:
+      base_release: nla-m01-pilot-ah
+      release_tag: nla-m01-pilot-ah-rl
+      train_minutes: "270"
+      legs: "1"
+      save_every_min: "10"
+      lr: "0.0001"
+      kl_beta: "0.02"
+      refusal_prob: "0.4"
+
+  eval-rl:
+    name: eval-refusal-rl-on-v3
+    needs: launch-rl
+    uses: ./.github/workflows/m01-eval-v3-cloud.yml
+    secrets: inherit
+    with:
+      release_tag: nla-m01-pilot-ah-rl
+      out_asset: m01_eval_v3_rl.json
