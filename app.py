@@ -1572,54 +1572,147 @@ def _m01_user_text(question: str) -> str:
     )
 
 
-class _M01ThoughtStrip:
-    """Split a leading '思路: ...' line out of streamed generation.
+class _M01ThoughtSplitter:
+    """Stream a generation into two strictly separate channels: thought line vs code text.
 
-    The thought line goes to the Thinking panel (like v2.3), the rest goes to the Python code card.
-    Model context is untouched: callers keep the raw generated tokens in ctx.
+    Training format is `思路: ...\n```python\n...````. Emits thought_start / thought_delta /
+    thought_end for the leading thought line and on_code only for text after that line.
+    Model context is untouched: callers keep raw generated token ids in ctx.
     """
-    def __init__(self, emit_code, emit_thought):
-        self.emit_code = emit_code
-        self.emit_thought = emit_thought
+    def __init__(self, on_thought_start, on_thought_delta, on_thought_end, on_code):
+        self.on_thought_start = on_thought_start
+        self.on_thought_delta = on_thought_delta
+        self.on_thought_end = on_thought_end
+        self.on_code = on_code
         self.buf = ""
-        self.done = False
+        self.state = "head"  # head -> thought -> code
+        self.thought_active = False
+        self._thought_chars = 0
 
-    def feed(self, s):
-        self.buf += s or ""
-        if self.done:
+    def _start_thought(self):
+        if not self.thought_active:
+            self.thought_active = True
+            self._thought_chars = 0
+            self.on_thought_start()
+
+    def _finish_thought(self):
+        if self.thought_active:
+            self.thought_active = False
+            self.on_thought_end()
+
+    def feed(self, piece):
+        if not piece:
+            return
+        self.buf += piece
+        if self.state == "code":
+            out, self.buf = self.buf, ""
+            self.on_code(out)
+            return
+        if self.state == "thought":
+            self._drain_thought()
+            return
+        # state == "head": decide whether a leading 思路:/思考: line exists
+        s = self.buf.lstrip()
+        if not s:
+            return
+        if len(s) <= 2 and ("思路".startswith(s) or "思考".startswith(s)):
+            return  # partial "思" / "思路" before colon
+        if re.fullmatch(r"(?:思路|思考)\s*", s):
+            return  # waiting for colon
+        m = re.match(r"^(?:思路|思考)\s*[:：]\s*", s)
+        if m:
+            self.state = "thought"
+            self.buf = s[m.end():]
+            self._start_thought()
+            self._drain_thought()
+        else:
+            self.state = "code"
+            out, self.buf = self.buf, ""
+            self.on_code(out)
+
+    def _drain_thought(self):
+        idx = self.buf.find("\n")
+        if idx >= 0:
+            t = self.buf[:idx]
+            t = (t.lstrip() if self._thought_chars == 0 else t).rstrip()
+            self._thought_chars += len(t)
+            if t:
+                self.on_thought_delta(t)
+            self.buf = self.buf[idx + 1:]
+            self._finish_thought()
+            self.state = "code"
             out, self.buf = self.buf, ""
             if out:
-                self.emit_code(out)
-            return
-        m = re.match(r"^\s*(思路\s*[:：][^\n]*)(\n?)", self.buf)
-        if m:
-            if not m.group(2):
-                return  # wait for the full thought line
-            self.emit_thought(m.group(1).strip())
-            self.buf = self.buf[m.end():]
-            self.done = True
-            if self.buf:
-                out, self.buf = self.buf, ""
-                self.emit_code(out)
-            return
-        stripped = self.buf.lstrip()
-        if len(stripped) <= 2 and "思路".startswith(stripped):
-            return
-        self.done = True
-        out, self.buf = self.buf, ""
-        if out:
-            self.emit_code(out)
+                self.on_code(out)
+        elif self.buf:
+            t, self.buf = self.buf, ""
+            if self._thought_chars == 0:
+                t = t.lstrip()
+            if t:
+                self._thought_chars += len(t)
+                self.on_thought_delta(t)
 
     def flush(self):
+        if self.state == "thought":
+            if self.buf:
+                t, self.buf = self.buf, ""
+                self.on_thought_delta(t)
+            self._finish_thought()
+            self.state = "code"
         if self.buf:
-            out, self.buf = self.buf, ""
-            if not self.done:
-                m = re.match(r"^\s*(思路\s*[:：][^\n]*)\n?", out)
+            if self.state == "head":
+                m = re.match(r"^\s*(?:思路|思考)\s*[:：]\s*(.*)$", self.buf, re.S)
                 if m:
-                    self.emit_thought(m.group(1).strip())
-                    out = out[m.end():]
-            if out:
-                self.emit_code(out)
+                    txt = m.group(1).strip()
+                    self.state = "thought"
+                    self._start_thought()
+                    if txt:
+                        self.on_thought_delta(txt)
+                    self._finish_thought()
+                    self.buf = ""
+                    self.state = "code"
+            if self.buf:
+                out, self.buf = self.buf, ""
+                if self.state == "code":
+                    self.on_code(out)
+        self._finish_thought()
+
+
+def _m01_emit_thought_text(say, round_no, line_text):
+    """Emit a complete thought line via the structured thought_* event stream."""
+    t = (line_text or "").strip()
+    say({"type": "thought_start", "round": round_no, "source": "python_sympy"})
+    if t:
+        say({"type": "thought_delta", "round": round_no, "source": "python_sympy", "text": t})
+    say({"type": "thought_end", "round": round_no, "source": "python_sympy"})
+
+
+_M01_TOKEN_BYTES_CACHE = {}
+
+
+def _m01_token_bytes_table(tok):
+    """Per-token-id raw UTF-8 bytes for byte-level BPE (avoids U+FFFD when 3-byte CJK chars split across tokens)."""
+    key = id(tok)
+    if key in _M01_TOKEN_BYTES_CACHE:
+        return _M01_TOKEN_BYTES_CACHE[key]
+    bs = list(range(ord("!"), ord("~") + 1)) + list(range(0xA1, 0xAC + 1)) + list(range(0xAE, 0xFF + 1))
+    cs = list(bs)
+    n = 0
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(256 + n)
+            n += 1
+    byte_map = {chr(c): bytes([b]) for b, c in zip(bs, cs)}
+    table = {}
+    for tid in range(tok.get_vocab_size()):
+        s = tok.id_to_token(tid)
+        if s is not None and all(ch in byte_map for ch in s):
+            table[tid] = b"".join(byte_map[ch] for ch in s)
+        else:
+            table[tid] = (s or "").encode("utf-8")
+    _M01_TOKEN_BYTES_CACHE[key] = table
+    return table
 
 
 def _m01_extract_code(text: str):
@@ -1938,11 +2031,13 @@ atexit.register(_stop_m01_worker)
 def _m01_generate_tokens(sess, tok, prompt_ids, max_new: int, on_piece=None):
     ids = [int(x) for x in prompt_ids][-480:]
     gen_ids = []
-    prev_text = ""
     end_id = tok.token_to_id("<|end|>")
     pad_id = tok.token_to_id("<|pad|>")
     stop_ids = {x for x in (end_id if end_id is not None else 1, pad_id if pad_id is not None else 0) if x is not None}
     limit = min(max_new, max(1, 500 - len(ids)))
+    byte_table = _m01_token_bytes_table(tok) if on_piece is not None else None
+    raw_bytes = bytearray()
+    emitted_clean = ""  # exact decoded prefix already handed to on_piece
     for _ in range(limit):
         arr = np.array([ids + gen_ids], dtype=np.int64)
         logits = sess.run(None, {"input_ids": arr})[0]
@@ -1951,12 +2046,18 @@ def _m01_generate_tokens(sess, tok, prompt_ids, max_new: int, on_piece=None):
         if best in stop_ids:
             break
         gen_ids.append(best)
-        cur = tok.decode(gen_ids)
-        piece = cur[len(prev_text):]
-        prev_text = cur
-        if piece and on_piece is not None:
-            on_piece(piece)
-    return gen_ids, prev_text
+        if on_piece is not None:
+            raw_bytes.extend(byte_table.get(best, b""))
+            # Hold back incomplete trailing UTF-8 sequences (rendered as \ufffd) until bytes complete.
+            cur_clean = raw_bytes.decode("utf-8", errors="replace").rstrip("\ufffd")
+            piece = cur_clean[len(emitted_clean):]
+            if piece:
+                emitted_clean = cur_clean
+                on_piece(piece)
+    full_text = tok.decode(gen_ids)
+    if on_piece is not None and len(full_text) > len(emitted_clean):
+        on_piece(full_text[len(emitted_clean):])
+    return gen_ids, full_text
 
 
 def _run_m01_pipeline(question: str, sess, tok, say, usage_dict):
@@ -1995,51 +2096,79 @@ def _run_m01_pipeline(question: str, sess, tok, say, usage_dict):
             ever_failed = True
         last_ok = ok
         codes.append(code_body)
-        tool_trace.append({"round": r, "code": code_body, "ok": ok, "feedback": fb})
+        tool_trace.append({"round": r, "turn": turn_idx, "code": code_body, "ok": ok, "feedback": fb})
         say({"type": "code_result", "round": r, "turn": turn_idx, "code": code_body, "ok": ok,
-             "feedback": fb, "timed_out": timed_out})
+             "feedback": fb, "timed_out": timed_out, "source": "python_sympy"})
         ctx = ctx + g + [end_id] + tok.encode(f"<|tool|>{fb}<|end|><|assistant|>", add_special_tokens=False).ids
         if len(ctx) > 470:
             ctx = ctx[-470:]
 
-    # Turn 0: stream code live into a visible Python card
-    say({"type": "round_start", "round": 1, "label": "编写 Python / SymPy 代码"})
-    say({"type": "stage", "round": 1, "stage": "thinking", "label": "AI 正在编写 Python 代码…"})
-    say({"type": "code_start", "round": 1, "turn": 0})
-    thought_strip = _M01ThoughtStrip(
-        lambda s: say({"type": "delta", "round": 1, "text": s}),
-        lambda s: say({"type": "thought", "round": 1, "text": s}),
-    )
-    g, txt = _m01_generate_tokens(sess, tok, ctx, 192, on_piece=thought_strip.feed)
-    thought_strip.flush()
+    # All CoT thought lines stream into ONE Thinking panel (round=1); Python cards stream separately below.
+    def _on_thought_start():
+        say({"type": "thought_start", "round": 1, "source": "python_sympy"})
+
+    def _on_thought_delta(s):
+        if s:
+            say({"type": "thought_delta", "round": 1, "source": "python_sympy", "text": s})
+
+    def _on_thought_end():
+        say({"type": "thought_end", "round": 1, "source": "python_sympy"})
+
+    def _make_live_code_cb(turn_idx):
+        pending = []
+        started = [False]
+
+        def emit(piece):
+            if not piece:
+                return
+            pending.append(piece)
+            joined = "".join(pending)
+            if not started[0]:
+                if not joined.strip():
+                    return  # do not create a Python card for bare newlines before code
+                started[0] = True
+                say({"type": "code_start", "round": 1, "turn": turn_idx, "source": "python_sympy"})
+                pending.clear()
+                say({"type": "delta", "round": 1, "turn": turn_idx, "text": joined, "source": "python_sympy"})
+            else:
+                pending.clear()
+                say({"type": "delta", "round": 1, "turn": turn_idx, "text": piece, "source": "python_sympy"})
+
+        return emit
+
+    # Turn 0: stream thought to Thinking panel, then code live into a lazy-created Python card
+    say({"type": "round_start", "round": 1, "label": "编写 Python / SymPy 代码", "source": "python_sympy"})
+    say({"type": "stage", "round": 1, "stage": "thinking", "label": "AI 正在思考…", "source": "python_sympy"})
+    splitter0 = _M01ThoughtSplitter(_on_thought_start, _on_thought_delta, _on_thought_end, _make_live_code_cb(0))
+    g, txt = _m01_generate_tokens(sess, tok, ctx, 192, on_piece=splitter0.feed)
+    splitter0.flush()
     tot_prompt_tok += len(ctx)
     tot_gen_tok += len(g)
     code = _m01_extract_code(txt)
 
     if code is not None:
         _exec_and_record(1, 0, g, txt, code)
-        # Turn 1: generate without pre-emitting a card so a direct answer leaves no empty card
-        say({"type": "stage", "round": 1, "stage": "verifying", "label": "SymPy 计算完成，模型正在确认结果…"})
-        g1, t1 = _m01_generate_tokens(sess, tok, ctx, 192, on_piece=None)
+        # Turn 1: stream the post-tool thought line live into Thinking; buffer code until we know it is code
+        say({"type": "stage", "round": 1, "stage": "verifying", "label": "SymPy 计算完成，模型正在核对结果…", "source": "python_sympy"})
+        t1_code_parts = []
+        splitter1 = _M01ThoughtSplitter(_on_thought_start, _on_thought_delta, _on_thought_end,
+                                        lambda s: t1_code_parts.append(s))
+        g1, t1 = _m01_generate_tokens(sess, tok, ctx, 192, on_piece=splitter1.feed)
+        splitter1.flush()
         tot_prompt_tok += len(ctx)
         tot_gen_tok += len(g1)
         code1 = _m01_extract_code(t1)
         if code1 is not None:
-            lbl2 = "根据报错修正 Python 代码" if not last_ok else "补充代码计算"
-            say({"type": "round_start", "round": 2, "label": lbl2})
-            say({"type": "code_start", "round": 2, "turn": 1})
-            m_th2 = re.match(r"^\s*(思路\s*[:：][^\n]*)\n?", t1)
-            if m_th2:
-                say({"type": "thought", "round": 2, "text": m_th2.group(1).strip()})
-                t1_code = t1[m_th2.end():]
-            else:
-                t1_code = t1
-            say({"type": "delta", "round": 2, "text": t1_code})
-            _exec_and_record(2, 1, g1, t1, code1)
-            say({"type": "stage", "round": 2, "stage": "verifying", "label": "正在根据 SymPy 运行结果整理最终答案…"})
+            say({"type": "code_start", "round": 1, "turn": 1, "source": "python_sympy"})
+            say({"type": "delta", "round": 1, "turn": 1, "text": "".join(t1_code_parts) or code1, "source": "python_sympy"})
+            _exec_and_record(1, 1, g1, t1, code1)
+            say({"type": "stage", "round": 1, "stage": "verifying", "label": "正在根据 SymPy 运行结果整理最终答案…", "source": "python_sympy"})
             g2, t2 = _m01_generate_tokens(sess, tok, ctx, 80, on_piece=None)
             tot_prompt_tok += len(ctx)
             tot_gen_tok += len(g2)
+            m_end_th = re.match(r"^\s*(?:思路|思考)\s*[:：]\s*([^\n]+)", t2)
+            if m_end_th and m_end_th.group(1).strip():
+                _m01_emit_thought_text(say, 1, m_end_th.group(1))
             final_text = t2
         else:
             final_text = t1
@@ -3506,7 +3635,7 @@ function addAssistantCard(){
       st.slot.appendChild(div);
       rounds[r]={attHead:div.querySelector(".att-head"), badge:div.querySelector(".att-badge"),
                  body:div.querySelector(".think-body"), think:div.querySelector(".think"), ver:div.querySelector(".ver-slot"),
-                 text:"", toolRow:null, toolExpr:""};
+                 text:"", toolRow:null, toolExpr:"", inThought:false, isM01:false};
       rounds[r].think.open=thinkOpenPref();
     }
     return rounds[r];
@@ -3522,7 +3651,7 @@ function addAssistantCard(){
   }
 
   function cleanCodePreview(t){
-    return String(t||"").replace(/(?:^\s*思路\s*[:：][^\n]*\n?)+/,"").replace(/^```(?:python|py)?\s*\n?/i,"").replace(/```\s*$/,"").replace(/<\|end\|>/g,"");
+    return String(t||"").replace(/(?:^[\s\ufffd]*(?:思路|思考)\s*[:：][^\n]*\n?)+/,"").replace(/^```(?:python|py)?\s*\n?/i,"").replace(/```\s*$/,"").replace(/<\|end\|>/g,"");
   }
   function ensureCodeBox(R,turnKey){
     const k=turnKey==null?0:turnKey;
@@ -3542,16 +3671,19 @@ function addAssistantCard(){
 
   function apply(ev,persist){
     if(ev.type==="round_start"){
-      lastRound=ev.round; ensureRound(ev.round);
+      lastRound=ev.round; const R=ensureRound(ev.round);
+      if(ev.source==="python_sympy") R.isM01=true;
       st.st.textContent=ev.label||"";
     }else if(ev.type==="code_start"){
       const R=ensureRound(ev.round||1);
+      if(ev.source==="python_sympy") R.isM01=true;
       if(R.attHead) R.attHead.style.display="none";
       const cb=ensureCodeBox(R,ev.turn||0);
       cb.raw=""; cb.pre.textContent=""; cb.out.style.display="none";
       cb.st.innerHTML=""; cb.st.className="ai-code-st";
       R.activeCode=cb;
-      R.think.classList.remove("typing");
+      R.inThought=false;
+      R.think.classList.remove("typing"); R.body.classList.remove("typing");
       R.think.style.display=(R.text||"").trim()?"":"none";
       st.st.textContent=T("AI 正在编写 Python 代码…","AI is writing Python code…");
     }else if(ev.type==="code_result"){
@@ -3565,27 +3697,50 @@ function addAssistantCard(){
       cb.out.className="ai-code-out "+(ev.ok?"ok":"err");
       cb.out.innerHTML=`<div class="ai-code-out-label">output</div><pre class="ai-code-out-pre"></pre>`;
       cb.out.querySelector(".ai-code-out-pre").textContent=ev.feedback||"";
-      R.think.classList.remove("typing");
-      if(!(R.text||"").trim()) R.think.style.display="none";
+      R.think.classList.remove("typing"); R.body.classList.remove("typing");
+      R.think.style.display=(R.text||"").trim()?"":"none";
       st.st.textContent=ev.ok?T("代码运行成功，正在整理答案…","Code ran successfully, preparing answer…"):T("代码报错，尝试自动修正…","Code failed, auto-correcting…");
     }else if(ev.type==="stage"){
       st.st.textContent=ev.label||ev.stage;
-      ensureRound(ev.round).think.classList.add("typing");
+      const R=ensureRound(ev.round||1);
+      if(!R.isM01) R.think.classList.add("typing");
     }else if(ev.type==="delta"){
-      const R=ensureRound(ev.round);
+      const R=ensureRound(ev.round||1);
       if(R.activeCode){
         R.activeCode.raw+=(ev.text||"");
         R.activeCode.pre.textContent=cleanCodePreview(R.activeCode.raw);
       }else{
-        R.text+=ev.text||""; R.body.textContent=displayText(R.text,curQuestion); R.body.scrollTop=R.body.scrollHeight;
+        R.text+=ev.text||""; R.body.textContent=R.isM01?R.text:displayText(R.text,curQuestion); R.body.scrollTop=R.body.scrollHeight;
       }
-    }else if(ev.type==="thought"){
+    }else if(ev.type==="thought_start"){
       const R=ensureRound(ev.round||1);
-      R.text=(R.text||"")+(ev.text||"")+"\n"; R.body.textContent=displayText(R.text,curQuestion);
-      R.think.style.display=""; R.think.classList.remove("typing"); R.body.scrollTop=R.body.scrollHeight;
+      R.isM01=true; R.inThought=true;
+      if((R.text||"").trim() && !R.text.endsWith("\n")) R.text+="\n";
+      R.think.style.display=""; R.think.open=true;
+      R.think.classList.remove("typing"); R.body.classList.remove("typing");
+      R.body.textContent=R.text||"";
+    }else if(ev.type==="thought_delta"){
+      const R=ensureRound(ev.round||1);
+      R.isM01=true; R.inThought=true;
+      R.text=(R.text||"")+(ev.text||"");
+      R.think.style.display=""; R.think.classList.remove("typing");
+      R.body.textContent=R.text;
+      R.body.classList.add("typing");
+      R.body.scrollTop=R.body.scrollHeight;
+    }else if(ev.type==="thought_end"){
+      const R=ensureRound(ev.round||1);
+      R.inThought=false; R.body.classList.remove("typing");
+    }else if(ev.type==="thought"){
+      // Legacy complete-line thought events (older saved sessions)
+      const R=ensureRound(ev.round||1);
+      R.isM01=true; R.inThought=false;
+      if((R.text||"").trim() && !R.text.endsWith("\n")) R.text+="\n";
+      R.text=(R.text||"")+(ev.text||"")+"\n";
+      R.body.textContent=R.text;
+      R.think.style.display=""; R.think.classList.remove("typing"); R.body.classList.remove("typing"); R.body.scrollTop=R.body.scrollHeight;
     }else if(ev.type==="attempt_text"){
-      const R=ensureRound(ev.round);
-      R.text=ev.text||""; R.body.textContent=displayText(R.text,curQuestion); R.body.scrollTop=R.body.scrollHeight;
+      const R=ensureRound(ev.round||1);
+      R.text=ev.text||""; R.body.textContent=R.isM01?R.text:displayText(R.text,curQuestion); R.body.scrollTop=R.body.scrollHeight;
     }else if(ev.type==="verify"){
       const R=ensureRound(ev.round);
       R.think.classList.remove("typing");
@@ -3610,7 +3765,12 @@ function addAssistantCard(){
       }
     }else if(ev.type==="final"){
       lastFinal=ev; stopTimer();
-      for(const k in rounds){ rounds[k].activeCode=null; if(!rounds[k].text.trim()) rounds[k].think.style.display="none"; }
+      for(const k in rounds){
+        const R=rounds[k];
+        R.activeCode=null; R.inThought=false;
+        R.think.classList.remove("typing"); R.body.classList.remove("typing");
+        if((R.text||"").trim()){ R.think.style.display=""; }else{ R.think.style.display="none"; }
+      }
       st.spin.style.display="none"; st.st.textContent=ev.answer==null?"未得出有效答案":(ev.self_corrected?"Completed · Self-corrected":"Completed");
       if(ev.usage&&ev.usage.elapsedMs!=null) st.liveTime.textContent="用时 "+fmtDur(ev.usage.elapsedMs);
       renderFinal(ev);
