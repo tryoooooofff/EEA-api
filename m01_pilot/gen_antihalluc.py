@@ -197,10 +197,8 @@ def _contradictory_family(rng):
                 f"A car travels at {v} km/h for {t} hours and covers {d} km. How far does it travel in kilometers?",
                 "速度×时间≠路程，条件矛盾。")
     if k == 7:
-        a = rng.choice([8, 10, 12, 15])
-        P = rng.choice([12, 16, 20, 24])
-        while P // 2 >= a:
-            P += 4
+        P = rng.choice([10, 12, 14, 16, 18])
+        a = P // 2 + rng.randint(1, 5)
         return (f"一个长方形的周长是 {P} 厘米，长是 {a} 厘米，求它的宽。",
                 f"A rectangle has a perimeter of {P} cm and a length of {a} cm. What is its width in centimeters?",
                 "周长的一半小于长，宽为负数，条件矛盾。")
