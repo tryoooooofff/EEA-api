@@ -80,9 +80,9 @@ MODEL_SWITCH_COOLDOWN = float(os.environ.get("MODEL_SWITCH_COOLDOWN", "3"))
 DEFAULT_MODEL_CATALOG = {
     "m01-pilot": {
         "label": "NLA-M0.1-flash-preview (20M)",
-        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-ah2/m01_model_int8.onnx",
-        "file": "m01_ah2_model_int8.onnx",
-        "tokenizer_url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-ah2/tokenizer.json",
+        "url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-ah3/m01_model_int8.onnx",
+        "file": "m01_ah3_model_int8.onnx",
+        "tokenizer_url": "https://github.com/tryoooooofff/EEA-api/releases/download/nla-m01-pilot-ah3/tokenizer.json",
         "tokenizer_file": "m01_tokenizer.json",
         "profile": "m01",
         "m01_prompt_mode": os.environ.get("M01_TOOL_PROMPT_MODE", "tool"),
@@ -3672,15 +3672,15 @@ html[data-theme="light"] .klist{color:#475467}
         <div class="mcard-top"><span class="mcard-name">NLA-M0.1-flash-preview (20M)</span><span class="mcard-tag current">当前使用</span></div>
         <div class="mcard-params">20.23M 参数 · 上下文 512 tokens · int8 ONNX 27.5 MB · Python/SymPy 代码沙箱</div>
         <div class="mscore">
-          <div class="mscore-main"><span class="k">总分</span><span class="v">99 / 290</span></div>
+          <div class="mscore-main"><span class="k">总分</span><span class="v">122 / 290</span></div>
           <div class="mscore-items">
-            <div class="mstat"><span class="k">英文</span><span class="v">8/80</span></div>
-            <div class="mstat"><span class="k">中文</span><span class="v">30/80</span></div>
-            <div class="mstat"><span class="k">高难</span><span class="v">40/100</span></div>
-            <div class="mstat"><span class="k">幻觉</span><span class="v">21/30</span></div>
+            <div class="mstat"><span class="k">英文</span><span class="v">18/80</span></div>
+            <div class="mstat"><span class="k">中文</span><span class="v">34/80</span></div>
+            <div class="mstat"><span class="k">高难</span><span class="v">50/100</span></div>
+            <div class="mstat"><span class="k">幻觉</span><span class="v">20/30</span></div>
           </div>
         </div>
-        <div class="mcard-pos"><b>定位</b>先写思路再写 Python/SymPy 代码的 20M 小模型（公式关系反幻觉 SFT 权重）。中文几何 6/6、函数 4/6、数列 4/5，高难 4/10；英文仍弱。</div>
+        <div class="mcard-pos"><b>定位</b>先读题再写思路与 Python/SymPy 代码的 20M 小模型（题意理解 + 公式关系反幻觉 SFT）。中文 34/80、高难 50/100、英文 18/80。</div>
       </div>
       <div class="mcard">
         <div class="mcard-top"><span class="mcard-name">NLA-v2.4-Pro (95M)</span><span class="mcard-tag beta">备选模型</span></div>
@@ -3723,8 +3723,8 @@ html[data-theme="light"] .klist{color:#475467}
     <div class="mi-sec">
       <h4>能力与边界</h4>
       <ul class="mi-bullets">
-        <li><b>优势</b>中文几何 6/6、函数 4/6、数列 4/5；高难题 4/10（工程/几何/行程）；幻觉题 21/30，不会硬编数值。</li>
-        <li><b>短板</b>英文 8/80；大数/小数精确算 1/5、干扰数字 6/10；比例、行程与多步题仍弱，请切 2.4-Pro。</li>
+        <li><b>优势</b>高难题 5/10（工程/几何×2/行程/竞赛）；中文函数 4/6、几何 4/6、数列 4/5、折扣与比例分配已能处理；幻觉题 20/30。</li>
+        <li><b>短板</b>英文 18/80；中文行程 0/3、工程 0/2、平均与数据 0；大数/小数精确算 1/5；复杂多步题请切 2.4-Pro。</li>
         <li><b>资源</b>int8 ONNX 27.5 MB，内存远低于 95M Pro，适合 512 MB 容器。</li>
       </ul>
     </div>
@@ -4394,9 +4394,9 @@ const I18N_ZH={"AI 编写的代码":"AI-written Python code","编写中…":"Wri
   "95M C1..Cn 条件抽取旧架构，适合模板化表达式题，通用文字题与拒答仍弱。":"95M legacy C1..Cn condition-extraction architecture; suited to templated expression problems, weak on general word problems and refusal.",
   "历史对照版本。":"Legacy reference version.",
   "中文几何（圆 100%、三角/梯形 70%）、数列（40–50%）、方程/工程/鸡兔等模板题（工具模式 89.33%）。":"ZH geometry (circles 100%, triangles/trapezoids 70%), sequences (40-50%), and templated equations/work/chicken-rabbit problems (89.33% in tool mode).",
-  "英文 8/80；大数/小数精确算 1/5、干扰数字 6/10；比例、行程与多步题仍弱，请切 2.4-Pro。":"EN 8/80; big/decimal exact arithmetic 1/5, distractor numbers 6/10; ratio, motion and multi-step problems still weak, switch to 2.4-Pro.",
-  "中文几何 6/6、函数 4/6、数列 4/5；高难题 4/10（工程/几何/行程）；幻觉题 21/30，不会硬编数值。":"ZH geometry 6/6, function 4/6, sequence 4/5; hard items 4/10 (work/geometry/motion); hallucination items 21/30, refuses instead of fabricating numbers.",
-  "先写思路再写 Python/SymPy 代码的 20M 小模型（公式关系反幻觉 SFT 权重）。中文几何 6/6、函数 4/6、数列 4/5，高难 4/10；英文仍弱。":"20M small model that writes a thought then Python/SymPy code (formula-relation anti-hallucination SFT weights). ZH geometry 6/6, function 4/6, sequence 4/5; hard 4/10; EN still weak.",
+  "英文 18/80；中文行程 0/3、工程 0/2、平均与数据 0；大数/小数精确算 1/5；复杂多步题请切 2.4-Pro。":"EN 18/80; ZH motion 0/3, work 0/2, average/data 0; big/decimal exact arithmetic 1/5; complex multi-step problems: switch to 2.4-Pro.",
+  "高难题 5/10（工程/几何×2/行程/竞赛）；中文函数 4/6、几何 4/6、数列 4/5、折扣与比例分配已能处理；幻觉题 20/30。":"Hard items 5/10 (work/geometry x2/motion/contest); ZH function 4/6, geometry 4/6, sequence 4/5, discounts and ratio sharing solved; hallucination items 20/30.",
+  "先读题再写思路与 Python/SymPy 代码的 20M 小模型（题意理解 + 公式关系反幻觉 SFT）。中文 34/80、高难 50/100、英文 18/80。":"20M small model that reads the problem, writes a thought then Python/SymPy code (comprehension + formula-relation anti-hallucination SFT). ZH 34/80, hard 50/100, EN 18/80.",
   "int8 ONNX 27.5 MB，内存远低于 95M Pro，适合 512 MB 容器。":"int8 ONNX is 27.5 MB, far less RAM than 95M Pro, fits a 512 MB container.",
 };
 const I18N_PH={
