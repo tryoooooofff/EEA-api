@@ -1,0 +1,64 @@
+name: M0.1 smoke-test custom questions (cloud)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release holding m01_latest_pointer.json and tokenizer.json"
+        type: string
+        default: "nla-m01-pilot-ah3"
+      questions:
+        description: "One question per line"
+        type: string
+        default: "一个长方形长 12 米，宽 8 米，它的周长是多少？面积是多少？\n一件商品原价 120 元，打 8 折出售，现价是多少元？\n小明有 45 元钱，买了 3 本笔记本，每本 7 元，还剩多少钱？\n一辆汽车 3 小时行驶 210 千米，照这样的速度，行驶 350 千米需要几小时？"
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUNBUFFERED: "1"
+  TOKENIZERS_PARALLELISM: "false"
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "tokenizers==0.21.4" "sympy==1.13.1" numpy
+      - name: Download checkpoint and tokenizer
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/ev
+          gh release download "${{ inputs.release_tag }}" -R "${{ github.repository }}" \
+            -p m01_latest_pointer.json -p tokenizer.json -D /tmp/ev --clobber
+          MODEL_ASSET=$(python3 -c 'import json; print(json.load(open("/tmp/ev/m01_latest_pointer.json"))["model_asset"])')
+          echo "Model asset: $MODEL_ASSET"
+          gh release download "${{ inputs.release_tag }}" -R "${{ github.repository }}" \
+            -p "$MODEL_ASSET" -D /tmp/ev/model_w --clobber
+          cp "/tmp/ev/model_w/$MODEL_ASSET" /tmp/ev/base_model.pt
+      - name: Run smoke questions
+        env:
+          QUESTIONS: ${{ inputs.questions }}
+        run: |
+          python -u - <<'PY'
+          import os
+          from m01_pilot.eval_v3_cot import Runner
+          r = Runner("/tmp/ev/base_model.pt", "/tmp/ev/tokenizer.json", 4)
+          qs = [q.strip() for q in os.environ.get("QUESTIONS", "").splitlines() if q.strip()]
+          for q in qs:
+              res = r.pipeline(q)
+              print("Q:", q)
+              print("  answer:", res["answer"])
+              print("  stdout:", res["last_ok_out"][:120])
+              print("  final:", res["final_text"][:200].replace("\n", " / "))
+              print("-" * 60)
+          PY
