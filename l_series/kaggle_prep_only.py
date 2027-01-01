@@ -1,32 +1,42 @@
 """Kaggle: generate the complete L-series corpus dataset (zh + en + code).
 
 Paste THE WHOLE FILE over the default cell in a CPU notebook, attach the
-Plaintext Wikipedia (Chinese) and FineWeb-Edu datasets, turn Internet=On,
-and run it.  It generates resumable uint16 chunk dirs under
-/kaggle/working/l-* in this order:
+Plaintext Wikipedia (Chinese), FineWeb-Edu and Lots of code datasets,
+turn Internet=On, and run it.  It generates resumable uint16 chunk dirs
+under /kaggle/working/l-* in this order:
 
   1. zh wiki   -- tokenize the mounted Chinese Wikipedia .txt shards
   2. en        -- convert the mounted FineWeb-Edu .npy shards (GPT-2 tokens
                   already) into .bin chunks, up to 6.3B tokens
-  3. zh ocsg / code -- interleaved: stream-tokenize OpenCSG Chinese and
-                  Stack-Edu code (7 languages) from Hugging Face
+  3. zh ocsg / code -- interleaved: stream-tokenize OpenCSG Chinese from HF,
+                  and tokenize code from the mounted Lots of code .txt files
 
 Chunk manifests (docs_seen_total / token totals) are the resume cursors:
 Save Version (create/update private dataset `l-series-data-v1`) before
 ending a session, attach that dataset next session, run this same cell
 again, and it continues.  Never rename/reorder existing chunk dirs.
 
+Robustness notes (Kaggle + HF Hub):
+- HF_HUB_DISABLE_XET=1 is forced: on Kaggle's proxy the Xet protocol hangs
+  on large files while plain HTTP works.
+- The GPT-2 tokenizer is downloaded once to /kaggle/working/hf-cache.
+- Each tokenize subprocess runs under a stall watchdog: if it prints
+  nothing for STALL_TIMEOUT_MINUTES it is terminated; Save Version then
+  rerun the cell to resume that segment from its progress.json.
+
 FORCE_GPT2 defaults to True: the gate still measures and prints GPT-2
 tok/han on a real Chinese sample (measured 2.523 on Kaggle), but proceeds
-with a warning, matching the pre-tokenized English shards.  Set it to
-False to stop at the gate instead.  Only the CONFIG block needs editing.
+with a warning, matching the pre-tokenized English shards.  Only the
+CONFIG block below needs editing.
 """
 
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -36,10 +46,12 @@ FIRST_SEGMENT_TOKENS = 100_000_000  # first segment per source (later sized by m
 SEGMENT_HOURS = 4.0                 # target duration of later segments
 MIN_SEGMENT_TOKENS = 10_000_000
 MAX_SEGMENT_TOKENS = 1_500_000_000
+STALL_TIMEOUT_MINUTES = 10          # terminate a tokenize subprocess after this silence
 TOKENIZER_GATE_TOK_PER_HAN = 1.6    # measured GPT-2 = 2.523 (see README section 2)
 FORCE_GPT2 = True                   # True = proceed with GPT-2 despite the gate
 WIKI_DIR_OVERRIDE = ""              # e.g. "/kaggle/input/datasets/ffatty/plaintext-wikipedia-full-chinese"
 EN_DIR_OVERRIDE = ""                # e.g. "/kaggle/input/datasets/namanchanana/fineweb"
+CODE_DIR_OVERRIDE = ""              # e.g. "/kaggle/input/datasets/zavadskyy/lots-of-code"
 # ======================================================
 
 REPO_URL = "https://github.com/tryoooooofff/EEA-api.git"
@@ -48,15 +60,26 @@ ZH_TARGET_TOKENS = 9_900_000_000
 EN_TARGET_TOKENS = 6_300_000_000
 CODE_TARGET_TOKENS = 1_800_000_000
 ZH_HF_REPO = "opencsg/chinese-fineweb-edu"
-CODE_HF_REPO = "HuggingFaceTB/stack-edu"
+# Highest remaining language is filled first; per-language targets exceed the
+# 1.8B total cap so shortfalls (e.g. Lots of code's small python.txt) are
+# backfilled by languages with large files (js/cpp/go/c).
 CODE_LANGUAGE_TARGETS = {
-    "Python": 600_000_000, "Java": 300_000_000, "JavaScript": 250_000_000,
-    "C++": 200_000_000, "Go": 150_000_000, "Rust": 150_000_000, "C": 150_000_000,
+    "Python": 600_000_000, "Java": 300_000_000, "JavaScript": 500_000_000,
+    "C++": 300_000_000, "Go": 250_000_000, "Rust": 150_000_000, "C": 250_000_000,
+}
+CODE_FILE_MAP = {  # Lots of code (zavadskyy/lots-of-code) per-language .txt files
+    "Python": "python.txt", "Java": "java.txt", "JavaScript": "js.txt",
+    "C++": "cpp.txt", "Go": "go.txt", "Rust": "rust.txt", "C": "c.txt",
 }
 EN_SHARD_TOKENS = 25_000_000
 INPUT_ROOT = Path(os.environ.get("KAGGLE_INPUT_DIR", "/kaggle/input"))
 WORKING_ROOT = Path(os.environ.get("KAGGLE_WORKING_DIR", "/kaggle/working"))
 HAN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+
+# Force plain-HTTP HF downloads (Xet hangs behind Kaggle's proxy).
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "30")
+os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
 
 
 def log(*a):
@@ -217,15 +240,19 @@ def _top_dir(input_root, rel_parts, parent):
     return parent
 
 
-def discover_wiki_dir(input_root, chunk_dirs):
+def discover_wiki_dir(input_root, chunk_dirs, exclude_dirs=()):
     if WIKI_DIR_OVERRIDE:
         return Path(WIKI_DIR_OVERRIDE)
     if not Path(input_root).exists():
         return None
+    exclude = list(chunk_dirs) + list(exclude_dirs)
+    code_filenames = set(CODE_FILE_MAP.values())
     by_top = {}
     for f in input_root.rglob("*"):
-        if not f.is_file() or _under_any(f.parent, chunk_dirs):
+        if not f.is_file() or _under_any(f.parent, exclude):
             continue
+        if f.name.lower() in code_filenames:
+            continue  # Lots of code per-language files are not wiki text
         if _is_wiki_text_file(f):
             rel = f.relative_to(input_root)
             top = _top_dir(input_root, rel.parts, f.parent)
@@ -252,6 +279,25 @@ def discover_en_dir(input_root, chunk_dirs):
     return max(by_parent, key=by_parent.get)
 
 
+def discover_code_dir(input_root, chunk_dirs):
+    """Mounted Lots of code dir: parent containing the per-language .txt files."""
+    if CODE_DIR_OVERRIDE:
+        return Path(CODE_DIR_OVERRIDE)
+    if not Path(input_root).exists():
+        return None
+    matched = {}  # parent -> [set of filenames, total bytes]
+    for fname in CODE_FILE_MAP.values():
+        for f in input_root.rglob(fname):
+            if _under_any(f.parent, chunk_dirs):
+                continue
+            entry = matched.setdefault(f.parent, [set(), 0])
+            entry[0].add(fname)
+            entry[1] += f.stat().st_size
+    if not matched:
+        return None
+    return max(matched, key=lambda p: (len(matched[p][0]), matched[p][1]))
+
+
 # ---------------- planning ----------------
 
 def estimate_segment_tokens(rate):
@@ -261,7 +307,9 @@ def estimate_segment_tokens(rate):
     return int(min(MAX_SEGMENT_TOKENS, max(MIN_SEGMENT_TOKENS, est)))
 
 
-def _next_code_job(state, segment_tokens):
+def _next_code_job(state, segment_tokens, code_available=True):
+    if not code_available:
+        return None
     code = state["code_tokens"]
     per = state["per_source"]
 
@@ -276,24 +324,17 @@ def _next_code_job(state, segment_tokens):
         remaining = target - p["tokens"]
         if remaining > 0 and (best is None or remaining > best[0]):
             best = (remaining, lang, p)
-    if best is not None:
-        remaining, lang, p = best
-        return {"source_key": f"code:{lang}", "stream": "code", "source_type": "hf", "lang": lang,
-                "prefix": "l-code-" + re.sub(r"[^a-z0-9]+", "-", lang.lower()).strip("-"),
-                "skip_docs": p["docs_seen_total"],
-                "segment_cap_tokens": min(remaining, CODE_TARGET_TOKENS - code),
-                "desired_tokens": segment_tokens}
-    for key, p in sorted(per.items()):
-        if key.startswith("code:") and not p["exhausted"]:
-            return {"source_key": key, "stream": "code", "source_type": "hf",
-                    "lang": key.split(":", 1)[1] if key != "code:local" else None,
-                    "prefix": "l-code-extra", "skip_docs": p["docs_seen_total"],
-                    "segment_cap_tokens": CODE_TARGET_TOKENS - code,
-                    "desired_tokens": segment_tokens}
-    return None
+    if best is None:
+        return None
+    remaining, lang, p = best
+    return {"source_key": f"code:{lang}", "stream": "code", "source_type": "local", "lang": lang,
+            "prefix": "l-code-" + re.sub(r"[^a-z0-9]+", "-", lang.lower()).strip("-"),
+            "skip_docs": p["docs_seen_total"],
+            "segment_cap_tokens": min(remaining, CODE_TARGET_TOKENS - code),
+            "desired_tokens": segment_tokens}
 
 
-def plan_next(state, segment_tokens, en_available=True):
+def plan_next(state, segment_tokens, en_available=True, code_available=True):
     zh = state["zh_tokens"]
     en = state["en_tokens"]
     per = state["per_source"]
@@ -314,7 +355,7 @@ def plan_next(state, segment_tokens, en_available=True):
                     "segment_cap_tokens": EN_TARGET_TOKENS - en, "desired_tokens": segment_tokens}
     ocsg = src("zh_ocsg")
     ocsg_active = zh < ZH_TARGET_TOKENS and not ocsg["exhausted"]
-    code_job = _next_code_job(state, segment_tokens) if state["code_tokens"] < CODE_TARGET_TOKENS else None
+    code_job = _next_code_job(state, segment_tokens, code_available) if state["code_tokens"] < CODE_TARGET_TOKENS else None
     if ocsg_active and code_job is not None:
         code_segments = sum(p["segments"] for k, p in per.items() if k.startswith("code:"))
         if ocsg["segments"] > code_segments:
@@ -326,9 +367,21 @@ def plan_next(state, segment_tokens, en_available=True):
     return code_job
 
 
-# ---------------- tokenizer gate ----------------
+# ---------------- tokenizer (download once, locally cached) ----------------
 
-def tokenizer_gate(repo, wiki_dir):
+def resolve_tokenizer():
+    try:
+        from huggingface_hub import hf_hub_download
+        p = hf_hub_download(repo_id="openai-community/gpt2", filename="tokenizer.json",
+                            local_dir=str(WORKING_ROOT / "hf-cache"))
+        log(f"tokenizer cached at {p}")
+        return str(p)
+    except Exception as e:
+        log(f"WARNING: tokenizer preload failed ({e!r}); subprocesses will load 'gpt2' from the hub")
+        return "gpt2"
+
+
+def tokenizer_gate(repo, wiki_dir, tokenizer_arg="gpt2"):
     sys.path.insert(0, str(repo / "l_series"))
     import prepare_data as prepmod
 
@@ -341,7 +394,7 @@ def tokenizer_gate(repo, wiki_dir):
         log("WARNING: no Chinese sample docs found in wiki source; skipping tokenizer gate")
         return
     sample = "\n".join(texts)[:200_000]
-    tok, _eos = prepmod.load_tokenizer("gpt2")
+    tok, _eos = prepmod.load_tokenizer(tokenizer_arg)
     ids = tok.encode(sample, add_special_tokens=False).ids
     han = max(1, len(HAN_RE.findall(sample)))
     tok_han = len(ids) / han
@@ -373,23 +426,71 @@ def next_segment_dir(prefix, segment_count):
         if (d / "manifest.json").exists():
             idx += 1
             continue
-        return d  # fresh, or interrupted segment -> rewritten deterministically
+        return d  # fresh, or interrupted segment -> prepare_data resumes it
 
 
-def build_prepare_command(repo, job, out_dir, wiki_dir, segment_tokens):
+def build_prepare_command(repo, job, out_dir, wiki_dir, code_dir, segment_tokens, tokenizer_arg="gpt2"):
     cmd = [sys.executable, str(repo / "l_series" / "prepare_data.py"),
            "--out-dir", str(out_dir), "--stream", job["stream"],
            "--source-type", job["source_type"], "--max-tokens", str(int(segment_tokens)),
-           "--tokenizer", "gpt2", "--skip-docs", str(int(job["skip_docs"]))]
-    if job["source_type"] == "local":
+           "--tokenizer", tokenizer_arg, "--skip-docs", str(int(job["skip_docs"]))]
+    if job["stream"] == "code":
+        cmd += ["--source-config", job["lang"], "--block-chars", "8192",
+                "--source-path", str(Path(code_dir) / CODE_FILE_MAP[job["lang"]])]
+    elif job["source_type"] == "local":
         cmd += ["--source-path", str(wiki_dir)]
     elif job["stream"] == "zh":
         cmd += ["--source-repo", ZH_HF_REPO]
-    else:
-        cmd += ["--source-repo", CODE_HF_REPO]
-        if job.get("lang") and job["lang"] != "local":
-            cmd += ["--source-config", job["lang"]]
     return cmd
+
+
+def run_prepare_command(cmd, env, stall_seconds):
+    """Run a tokenize subprocess streaming its output; kill it if it goes
+    silent for stall_seconds (e.g. an HF download wedged behind the proxy).
+    Returns the exit code, or 124 on stall."""
+    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, bufsize=1)
+    q = queue.Queue()
+
+    def _reader():
+        try:
+            for line in proc.stdout:
+                q.put(line)
+        except Exception:
+            pass
+        q.put(None)
+
+    threading.Thread(target=_reader, daemon=True).start()
+    last_out = time.monotonic()
+    stalled = False
+    while True:
+        try:
+            line = q.get(timeout=1.0)
+        except queue.Empty:
+            if stall_seconds and time.monotonic() - last_out > stall_seconds:
+                stalled = True
+                log(f"STALL: no output for {stall_seconds / 60:.0f} min; terminating segment subprocess")
+                proc.terminate()
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=15)
+                break
+            if proc.poll() is not None:
+                continue  # drain remaining queued lines
+            continue
+        if line is None:
+            break
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        last_out = time.monotonic()
+    try:
+        rc = proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        rc = proc.wait(timeout=30)
+    return 124 if stalled else rc
 
 
 def run_en_segment(repo, job, out_dir, en_dir, seg_tokens):
@@ -449,12 +550,16 @@ def main():
 
     chunks = scan_chunks([INPUT_ROOT, WORKING_ROOT])
     chunk_dirs = [c["dir"] for c in chunks]
-    wiki_dir = discover_wiki_dir(INPUT_ROOT, chunk_dirs)
+    code_dir = discover_code_dir(INPUT_ROOT, chunk_dirs)
+    wiki_dir = discover_wiki_dir(INPUT_ROOT, chunk_dirs, exclude_dirs=[code_dir] if code_dir else [])
     en_dir = discover_en_dir(INPUT_ROOT, chunk_dirs)
     log(f"wiki source dir: {wiki_dir}")
     log(f"en source dir: {en_dir}")
+    log(f"code source dir: {code_dir}")
     state = summarize_chunks(chunks)
     print_state(state)
+
+    tokenizer_arg = resolve_tokenizer()
 
     wiki_state = state["per_source"].get("zh_wiki")
     if not (wiki_state and wiki_state["exhausted"]):
@@ -463,15 +568,22 @@ def main():
             raise SystemExit("No Chinese Wikipedia text source found under /kaggle/input "
                              "(see tree above). Attach the Plaintext Wikipedia (Chinese) dataset, "
                              "or set WIKI_DIR_OVERRIDE.")
-        tokenizer_gate(repo, wiki_dir)
+        tokenizer_gate(repo, wiki_dir, tokenizer_arg)
     if en_dir is None and state["en_tokens"] < EN_TARGET_TOKENS:
         log("WARNING: no English FineWeb-Edu shards mounted; this run will generate zh+code only. "
             "Attach dataset namanchanana/fineweb to include en.")
+    if code_dir is None and state["code_tokens"] < CODE_TARGET_TOKENS:
+        log("WARNING: no Lots of code dataset mounted; this run will generate zh+en only. "
+            "Attach dataset zavadskyy/lots-of-code to include code.")
 
     rates = {}
     start = time.monotonic()
     budget_sec = SESSION_BUDGET_MINUTES * 60
+    stall_sec = STALL_TIMEOUT_MINUTES * 60
     env = dict(os.environ, TOKENIZERS_PARALLELISM="true")
+    env["HF_HUB_DISABLE_XET"] = "1"  # Xet hangs behind Kaggle's proxy; force HTTP
+    env.setdefault("HF_HUB_ETAG_TIMEOUT", "30")
+    env.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
     while True:
         chunks = scan_chunks([INPUT_ROOT, WORKING_ROOT])
         state = summarize_chunks(chunks)
@@ -479,7 +591,8 @@ def main():
         if elapsed >= budget_sec:
             log(f"session budget {SESSION_BUDGET_MINUTES} min reached; stopping before a new segment")
             break
-        job = plan_next(state, FIRST_SEGMENT_TOKENS, en_available=en_dir is not None)
+        job = plan_next(state, FIRST_SEGMENT_TOKENS, en_available=en_dir is not None,
+                        code_available=code_dir is not None)
         if job is None:
             log("all reachable stream targets are satisfied (or sources exhausted); dataset generation done")
             break
@@ -502,10 +615,10 @@ def main():
             rc = 0 if (out_dir / "manifest.json").exists() else 1
             log(f"en conversion: tokens={this_count:,}")
         else:
-            cmd = build_prepare_command(repo, job, out_dir, wiki_dir, seg_tokens)
+            cmd = build_prepare_command(repo, job, out_dir, wiki_dir, code_dir, seg_tokens, tokenizer_arg)
             log("CMD: " + " ".join(cmd))
             try:
-                rc = subprocess.run(cmd, env=env).returncode
+                rc = run_prepare_command(cmd, env, stall_sec)
             except KeyboardInterrupt:
                 log("interrupted during segment; its progress.json is in the output dir. "
                     "Re-run this same cell to resume, or Save Version now.")
@@ -513,7 +626,12 @@ def main():
         dur = max(1e-9, time.monotonic() - t0)
         mf = out_dir / "manifest.json"
         if rc != 0 or not mf.exists():
-            log(f"ERROR: segment failed (rc={rc}, manifest exists={mf.exists()}). Stopping; fix the error above and re-run.")
+            if rc == 124:
+                log("ERROR: segment stalled (no output) and was terminated. Save Version NOW to keep "
+                    "its progress.json/shards, then rerun this same cell to resume the segment.")
+            else:
+                log(f"ERROR: segment failed (rc={rc}, manifest exists={mf.exists()}). "
+                    f"Save Version to keep partial progress, fix the error above, and rerun.")
             return
         m = json.loads(mf.read_text(encoding="utf-8"))
         this_run = int(m.get("tokens_written_this_run", 0))

@@ -364,6 +364,8 @@ def build_parser():
     p.add_argument("--batch-docs", type=int, default=200)
     p.add_argument("--batch-chars", type=int, default=4_000_000)
     p.add_argument("--progress-every-docs", type=int, default=2000)
+    p.add_argument("--block-chars", type=int, default=0,
+                   help="accumulate records (e.g. code lines from a concatenated .txt) into blocks of ~this many chars before encoding; 0=one doc per record")
     p.add_argument("--resume-progress", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--init-from-dir", default="",
                    help="previous chunk output dir: copy its shards+progress.json here, then resume")
@@ -431,11 +433,20 @@ def main():
     tokens_this_run = 0
     texts = []
     texts_chars = 0
+    block_parts = []
+    block_len = 0
     start_wall = time.time()
     stop_reason = "source_exhausted"
 
     def flush_texts():
-        nonlocal tokens_this_run, texts, texts_chars
+        nonlocal tokens_this_run, texts, texts_chars, docs_accepted, block_len
+        if block_parts:
+            # Incorporate any partial block so progress.json never claims
+            # docs whose tokens were not written yet.
+            texts.append("\n".join(block_parts)[:args.max_chars])
+            docs_accepted += 1
+            block_parts.clear()
+            block_len = 0
         if not texts:
             return
         encoded = tok.encode_batch(texts, add_special_tokens=False)
@@ -484,6 +495,18 @@ def main():
                 continue
             docs_iterated += 1
             text = raw if isinstance(raw, str) else pick_text(raw, args.stream)
+            if args.block_chars and args.block_chars > 0:
+                if text is None:
+                    pass
+                else:
+                    block_parts.append(text)
+                    block_len += len(text) + 1
+                    if block_len >= args.block_chars:
+                        text = "\n".join(block_parts)
+                        block_parts = []
+                        block_len = 0
+                    else:
+                        text = None  # still accumulating this block
             if text is not None and len(text.strip()) >= min_chars:
                 if len(text) > args.max_chars:
                     text = text[:args.max_chars]

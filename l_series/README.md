@@ -50,14 +50,14 @@ python l_series/measure_tokenizer.py --tokenizer-json gpt2 --spm-model spm.model
 |---|---|---|---|---|
 | 中文 zh | 55% | 9.9B | ① Plaintext Wikipedia (Chinese)（Kaggle `ffatty/plaintext-wikipedia-full-chinese`，未压缩 `.txt` 分片）② `opencsg/chinese-fineweb-edu`（HF 流式） | ① 先全量，预计只能提供其中一部分（实际数以 `manifest.json` 为准）；② 用流式读取补足到 9.9B |
 | 英文 en | 35% | 6.3B | FineWeb-Edu 9.95B GPT-2 shards（Kaggle `namanchanana/fineweb`） | 预分词 `.npy`（uint16）分片直接挂载、不重分词，`data.py` 加载器已透明支持 `.npy`（99 train + 1 val）；训练按顺序只消费前 6.3B（30h 实际只碰前段），`val` 分片自动排除 |
-| 代码 code | 10% | 1.8B | **`HuggingFaceTB/stack-edu`**（HF 流式，按语言 config 逐个跑） | 流式边下边分词写出 uint16 shards |
+| 代码 code | 10% | 1.8B | **Kaggle `zavadskyy/lots-of-code`**（挂载本地 `.txt`，每语言一文件：python/java/js/cpp/go/rust/c） | 本地按语言文件分词（`--block-chars 8192` 按行累积成块）写出 uint16 shards。原计划的 `HuggingFaceTB/stack-edu` 经实测只有 blob_id 元数据、正文在 Software Heritage S3（需额外协议），无法直接流式取数，已弃用 |
 
 备选与核实说明：
 
-- Dolma3 的准确 HF ID 是 `allenai/dolma3_mix-150B-1025`，代码部分（Stack-Edu rebalanced）混在 150B 总池里，按 source 过滤不如 stack-edu 直连干净，且该数据集有已知 schema/length 怪问题，故不作为默认源。确需用 Dolma 时，可把它当普通 HF 流源跑 `prepare_data.py` 并另行过滤。
+- Dolma3 的准确 HF ID 是 `allenai/dolma3_mix-150B-1025`，代码部分（Stack-Edu rebalanced）混在 150B 总池里，按 source 过滤成本高（要扫大量网页文本行才命中代码行），且该数据集有已知 schema/length 怪问题，故不作为默认源。确需用 Dolma 时，可把它当普通 HF 流源跑 `prepare_data.py` 并另行过滤。`HuggingFaceTB/stack-edu` 本体只有 blob_id 元数据、正文须从 Software Heritage S3 按协议取（需额外协议与 AWS 凭据），Kaggle 流式直连拿不到代码文本，实测已弃用。
 - **KapCode-1B** 未能核实到同名公开数据集（检索到的 CapCode 是无关的评测构造框架）。若你手里有 KapCode 的 Kaggle 数据集挂载，把它当 `--source-type local` 喂给 `prepare_data.py` 即可，脚本不关心上游名字。
 - OpenCSG 中文版的可选版本：`opencsg/chinese-fineweb-edu`（默认，v1，约 300GB 总量，流式取子集即可）、`opencsg/chinese-fineweb-edu-v2`（v2，约 420B token 宣传量）。用 `--source-repo` 切换即可。
-- Stack-Edu 许可证继承 The Stack v2 条款，商用前请自查；从 Kaggle 拉 HF 若遇限流/门槛，备选：先在 CPU 会话里把子集下到工作区再本地分词（脚本 `--source-type local` 同样适用）。
+- Lots of code 是 2017 年的 GitHub 语料打包（Kaggle 标 CC BY-SA 4.0，含未声明许可证代码），仅作 v1 管线与配比占位；如需合规商用训练，应替换为 Permissive-only 的 The Stack v1（gated，`bigcode/the-stack`，用 HF token + 接受条款后流式取 `content`）或自建仓库抓取。从 Kaggle 拉 HF 若遇 Xet 卡死，设 `HF_HUB_DISABLE_XET=1` 走普通 HTTP（见 `kaggle_prep_only.py` 的停滞看门狗说明）。
 
 配比在训练端如何实现：训练 loader 按“序列数”以周期 20 的固定交错图案采样（zh 11 / en 7 / code 2），每条序列长度一致，所以 token 占比与序列占比相同。实际制备量填入 `mix.example.json` 的副本。任一流不够目标时，loader 会在耗尽后回绕重读该流（后续 epoch），配比不受影响。
 
@@ -84,11 +84,13 @@ python l_series/prepare_data.py \
   --source-type hf --source-repo opencsg/chinese-fineweb-edu \
   --max-tokens 1500000000 --tokenizer gpt2
 
-# 3) 代码（stack-edu 按语言分 config；每个语言一个输出目录，训练时多次 --code-dir 挂入）
-for LANG in Python Java JavaScript Go Rust C++ C; do
+# 3) 代码（Kaggle lots-of-code 本地 .txt，每语言一文件；每个语言一个输出目录，训练时多次 --code-dir 挂入）
+for spec in "Python python.txt" "Java java.txt" "JavaScript js.txt" "C++ cpp.txt" "Go go.txt" "Rust rust.txt" "C c.txt"; do
+  set -- $spec; LANG=$1; FILE=$2
   python l_series/prepare_data.py \
     --out-dir /kaggle/working/l-code-$LANG --stream code \
-    --source-type hf --source-repo HuggingFaceTB/stack-edu --source-config $LANG \
+    --source-type local --source-path /kaggle/input/<lots-of-code 数据集>/$FILE \
+    --source-config $LANG --block-chars 8192 \
     --max-tokens 1800000000 --tokenizer gpt2
 done
 ```
@@ -160,11 +162,11 @@ torchrun --standalone --nproc_per_node=2 l_series/train.py \
 |---|---|
 | `model.py` | L0.2B 定义：交错滑动/全局注意力、GQA、RoPE、参数量解析统计、短生成（冒烟用） |
 | `data.py` | uint16 分片流读取 + 无状态确定性混合采样（step 即游标） |
-| `prepare_data.py` | 单源分词制备：wiki/OpenCSG/stack-edu → uint16 分片，可断点续跑 |
+| `prepare_data.py` | 单源分词制备：wiki/OpenCSG/lots-of-code → uint16 分片，可断点续跑（`--block-chars` 把代码行累积成块分词） |
 | `train.py` | DDP 训练：定时日志、定时原子保存 `.pt`、精确续训、信号优雅退出 |
 | `launch_train.sh` | Kaggle 双卡启动模板（改 4 个路径即可，默认带 NCCL_P2P_DISABLE 保险） |
 | `kaggle_all_in_one.py` | 整段替换 Kaggle 默认 Cell 的一键脚本：自动发现挂载与已有 chunk（读 manifest 续跑）、测词表门槛、按 segment 循环备料（`MODE="prep"`），或一键组装命令启动 bench/formal/resume 训练腿（GPU 会话改 `MODE`） |
-| `kaggle_prep_only.py` | 只生成完整数据集（zh+en+code）的整段 Cell：无训练代码；维基/OpenCSG/Stack-Edu 分词写 chunk + 英文 `.npy` shards 转 `.bin` chunk（目标 en 6.3B），`FORCE_GPT2` 默认开（打印实测 tok/han）；Save Version 得到 `l-series-data-v1`，下一会话挂上它跑同一段代码自动续段 |
+| `kaggle_prep_only.py` | 只生成完整数据集（zh+en+code）的整段 Cell：无训练代码；维基/OpenCSG/Lots of code 分词写 chunk + 英文 `.npy` shards 转 `.bin` chunk（目标 en 6.3B），`FORCE_GPT2` 默认开（打印实测 tok/han）；强制 `HF_HUB_DISABLE_XET=1`（Kaggle 代理下 Xet 易卡死）+ 分词子进程停滞看门狗（默认 10 分钟无输出终止该段，Save Version 后重跑靠 progress.json 续段）；Save Version 得到 `l-series-data-v1`，下一会话挂上它跑同一段代码自动续段 |
 | `measure_tokenizer.py` | 在真实样本上对比 GPT-2 与 SPM 的 tok/字、bytes/tok（词表决策门用） |
 | `test_smoke.py` | 冒烟测试：数据配比/分片跨界/多卡不重不漏、模型参数量/反向/检查点重算/滑动窗口局部性/生成 |
 | `requirements.txt` | 训练侧依赖（Kaggle 已预装，裸机才需装） |
