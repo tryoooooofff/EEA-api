@@ -163,6 +163,7 @@ torchrun --standalone --nproc_per_node=2 l_series/train.py \
 | `prepare_data.py` | 单源分词制备：wiki/OpenCSG/stack-edu → uint16 分片，可断点续跑 |
 | `train.py` | DDP 训练：定时日志、定时原子保存 `.pt`、精确续训、信号优雅退出 |
 | `launch_train.sh` | Kaggle 双卡启动模板（改 4 个路径即可，默认带 NCCL_P2P_DISABLE 保险） |
+| `kaggle_all_in_one.py` | 整段替换 Kaggle 默认 Cell 的一键脚本：自动发现挂载与已有 chunk（读 manifest 续跑）、测词表门槛、按 segment 循环备料（`MODE="prep"`），或一键组装命令启动 bench/formal/resume 训练腿（GPU 会话改 `MODE`） |
 | `measure_tokenizer.py` | 在真实样本上对比 GPT-2 与 SPM 的 tok/字、bytes/tok（词表决策门用） |
 | `test_smoke.py` | 冒烟测试：数据配比/分片跨界/多卡不重不漏、模型参数量/反向/检查点重算/滑动窗口局部性/生成 |
 | `requirements.txt` | 训练侧依赖（Kaggle 已预装，裸机才需装） |
