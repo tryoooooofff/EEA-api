@@ -54,7 +54,7 @@ STALL_TIMEOUT_MINUTES = 10          # terminate a tokenize subprocess after this
 DISK_RESERVE_BYTES = 1_500_000_000  # keep this much /kaggle/working space free, always
 WORKING_QUOTA_BYTES = 19_000_000_000  # assumed Kaggle working cap (~20 GB); used-bytes guard uses this too
 COPY_BACK_HEADROOM_BYTES = 4_000_000_000  # generation room kept free when copying previous chunks back
-SCRIPT_VERSION = "2027-01-01-r4"    # printed at startup so logs prove which version ran
+SCRIPT_VERSION = "2027-01-01-r5"    # printed at startup so logs prove which version ran
 INCLUDE_EN_IN_DATASET = False       # True = also convert en .npy shards into dataset .bin chunks (12.6 GB!)
 TOKENIZER_GATE_TOK_PER_HAN = 1.6    # measured GPT-2 = 2.523 (see README section 2)
 FORCE_GPT2 = True                   # True = proceed with GPT-2 despite the gate
@@ -606,7 +606,7 @@ def build_prepare_command(repo, job, out_dir, wiki_dir, code_dir, segment_tokens
            "--out-dir", str(out_dir), "--stream", job["stream"],
            "--source-type", job["source_type"], "--max-tokens", str(int(segment_tokens)),
            "--tokenizer", tokenizer_arg, "--skip-docs", str(int(job["skip_docs"])),
-           "--log-every-seconds", "60"]
+           "--log-every-seconds", "60", "--progress-every-seconds", "60"]
     if job["stream"] == "code":
         code_file = resolve_code_file(code_dir, job["lang"])
         if code_file is None:

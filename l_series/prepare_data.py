@@ -366,6 +366,9 @@ def build_parser():
     p.add_argument("--progress-every-docs", type=int, default=2000)
     p.add_argument("--log-every-seconds", type=float, default=60.0,
                    help="minimum seconds between progress log lines (0=print at every progress checkpoint)")
+    p.add_argument("--progress-every-seconds", type=float, default=60.0,
+                   help="minimum seconds between progress.json writes at checkpoints (0=write at every checkpoint); "
+                        "interrupt/final writes are always forced")
     p.add_argument("--block-chars", type=int, default=0,
                    help="accumulate records (e.g. code lines from a concatenated .txt) into blocks of ~this many chars before encoding; 0=one doc per record")
     p.add_argument("--resume-progress", action=argparse.BooleanOptionalAction, default=True)
@@ -439,6 +442,7 @@ def main():
     block_len = 0
     start_wall = time.time()
     last_log_monotonic = time.monotonic()
+    last_progress_monotonic = None
     stop_reason = "source_exhausted"
 
     def flush_texts():
@@ -502,12 +506,31 @@ def main():
             return True
         return False
 
+    def should_write_progress(force=False):
+        # progress.json (atomic + fsync) is the resume checkpoint.  Writing
+        # it at every 2000-doc checkpoint means ~250k fsyncs just to skip
+        # 500M lines.  Throttle writes to at most once per interval; the
+        # shard handle is still flushed to the OS at every checkpoint and
+        # interrupt/final paths force a write, so a kill loses at most one
+        # interval of work and resume truncates shards back to the last
+        # written progress (safe: docs are reprocessed, never duplicated).
+        nonlocal last_progress_monotonic
+        if force or args.progress_every_seconds <= 0 or last_progress_monotonic is None:
+            last_progress_monotonic = time.monotonic()
+            return True
+        now = time.monotonic()
+        if now - last_progress_monotonic >= args.progress_every_seconds:
+            last_progress_monotonic = now
+            return True
+        return False
+
     try:
         for raw in records:
             docs_seen_total += 1
             if docs_seen_total <= skip_docs:
                 if docs_seen_total % max(1, args.progress_every_docs) == 0:
-                    write_progress(completed=False)
+                    if should_write_progress():
+                        write_progress(completed=False)
                     if should_print_progress():
                         print(f"[prepare] skipping already-consumed docs {docs_seen_total:,}/{skip_docs:,}", flush=True)
                 continue
@@ -535,7 +558,9 @@ def main():
                 flush_texts()
             if docs_iterated % max(1, args.progress_every_docs) == 0:
                 flush_texts()
-                write_progress(completed=False)
+                writer.flush_handle()
+                if should_write_progress():
+                    write_progress(completed=False)
                 if should_print_progress():
                     print_progress("progress")
             if tokens_this_run >= args.max_tokens:
