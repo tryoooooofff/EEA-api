@@ -1,0 +1,9 @@
+# Training/data-prep dependencies for L-series step-1.
+# Kaggle's image already ships torch / datasets / huggingface_hub / pyarrow;
+# install this file only on a bare machine. Deliberately separate from the
+# repo-root requirements.txt (the slim production serving image for app.py).
+torch
+tokenizers==0.21.4
+datasets
+huggingface_hub
+pyarrow

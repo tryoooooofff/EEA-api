@@ -32,3 +32,7 @@ Public deploy repo for **NLA-v2.1-Pro** (95M v2 self-correcting math model, int8
 
 ### Inference policy (v2)
 Answer is computed by the **calculator from `Expression`** (`safe_calc`), ignoring the model's weaker mental-arithmetic `Answer:` line. If Round 1 produces no computable `Expression`, the server automatically runs Round 2 with tool feedback. Pure arithmetic like `1+2=?` goes straight to the calculator.
+
+## L-series (in training prep)
+
+[`l_series/`](l_series/README.md) contains step-1 pretraining for **L0.2B-v1**, a ~200M pure-language (dialogue-oriented) model: 18B-token mixed corpus prep (Chinese Wikipedia + OpenCSG Chinese FineWeb-Edu / Kaggle FineWeb-Edu GPT-2 shards / Stack-Edu code) and a Kaggle 2×T4 training script with periodic `.pt` checkpointing and exact resume. It is **not** wired into `app.py` serving yet; integration follows once a first checkpoint is trained and exported to ONNX.
