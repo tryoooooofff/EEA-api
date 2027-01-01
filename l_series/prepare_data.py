@@ -198,6 +198,12 @@ def discover_local_files(source_path: str):
             files.append(f)
     if not files:
         raise FileNotFoundError(f"no .txt/.txt.gz/.jsonl/.parquet files under {p}")
+    # Kaggle PlainTextWikipedia packages ship the same articles twice: plain
+    # .txt shards PLUS an articles.parquet repack.  When plaintext shards are
+    # present, drop the .parquet copies so articles enter the stream once.
+    has_txt = any(f.name.lower().endswith((".txt", ".txt.gz")) for f in files)
+    if has_txt:
+        files = [f for f in files if f.suffix.lower() != ".parquet"]
     return files
 
 
