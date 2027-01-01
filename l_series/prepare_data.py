@@ -364,6 +364,8 @@ def build_parser():
     p.add_argument("--batch-docs", type=int, default=200)
     p.add_argument("--batch-chars", type=int, default=4_000_000)
     p.add_argument("--progress-every-docs", type=int, default=2000)
+    p.add_argument("--log-every-seconds", type=float, default=60.0,
+                   help="minimum seconds between progress log lines (0=print at every progress checkpoint)")
     p.add_argument("--block-chars", type=int, default=0,
                    help="accumulate records (e.g. code lines from a concatenated .txt) into blocks of ~this many chars before encoding; 0=one doc per record")
     p.add_argument("--resume-progress", action=argparse.BooleanOptionalAction, default=True)
@@ -436,6 +438,7 @@ def main():
     block_parts = []
     block_len = 0
     start_wall = time.time()
+    last_log_monotonic = time.monotonic()
     stop_reason = "source_exhausted"
 
     def flush_texts():
@@ -485,13 +488,28 @@ def main():
               f"tokens_total_dir={writer.total_tokens:,} "
               f"rate={tokens_this_run / elapsed:,.0f} tok/s elapsed={elapsed / 60:.1f}min", flush=True)
 
+    def should_print_progress(force=False):
+        # Progress checkpoints (progress.json writes) stay frequent for safe
+        # resume, but terminal log lines are throttled: at Kaggle rates the
+        # old per-checkpoint prints (every 2000 docs/lines) flooded the UI.
+        nonlocal last_log_monotonic
+        if force or args.log_every_seconds <= 0:
+            last_log_monotonic = time.monotonic()
+            return True
+        now = time.monotonic()
+        if now - last_log_monotonic >= args.log_every_seconds:
+            last_log_monotonic = now
+            return True
+        return False
+
     try:
         for raw in records:
             docs_seen_total += 1
             if docs_seen_total <= skip_docs:
                 if docs_seen_total % max(1, args.progress_every_docs) == 0:
-                    print(f"[prepare] skipping already-consumed docs {docs_seen_total:,}/{skip_docs:,}", flush=True)
                     write_progress(completed=False)
+                    if should_print_progress():
+                        print(f"[prepare] skipping already-consumed docs {docs_seen_total:,}/{skip_docs:,}", flush=True)
                 continue
             docs_iterated += 1
             text = raw if isinstance(raw, str) else pick_text(raw, args.stream)
@@ -518,7 +536,8 @@ def main():
             if docs_iterated % max(1, args.progress_every_docs) == 0:
                 flush_texts()
                 write_progress(completed=False)
-                print_progress("progress")
+                if should_print_progress():
+                    print_progress("progress")
             if tokens_this_run >= args.max_tokens:
                 stop_reason = "max_tokens"
                 break
