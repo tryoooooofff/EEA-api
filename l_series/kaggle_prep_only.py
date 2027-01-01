@@ -53,7 +53,8 @@ MAX_SEGMENT_TOKENS = 500_000_000    # per segment (1 GB of .bin) -- frequent sav
 STALL_TIMEOUT_MINUTES = 10          # terminate a tokenize subprocess after this silence
 DISK_RESERVE_BYTES = 1_500_000_000  # keep this much /kaggle/working space free, always
 WORKING_QUOTA_BYTES = 19_000_000_000  # assumed Kaggle working cap (~20 GB); used-bytes guard uses this too
-SCRIPT_VERSION = "2027-01-01-r2"    # printed at startup so logs prove which version ran
+COPY_BACK_HEADROOM_BYTES = 4_000_000_000  # generation room kept free when copying previous chunks back
+SCRIPT_VERSION = "2027-01-01-r3"    # printed at startup so logs prove which version ran
 INCLUDE_EN_IN_DATASET = False       # True = also convert en .npy shards into dataset .bin chunks (12.6 GB!)
 TOKENIZER_GATE_TOK_PER_HAN = 1.6    # measured GPT-2 = 2.523 (see README section 2)
 FORCE_GPT2 = True                   # True = proceed with GPT-2 despite the gate
@@ -279,15 +280,17 @@ def copy_back_previous_chunks(input_chunks):
     /kaggle/working, so the next Save Version snapshot contains old + new
     chunks (Kaggle snapshots working only, attached inputs are not merged).
 
-    Soft-fails: copies in chronological order until the next chunk no longer
-    fits, then STOPS copying and returns incomplete=True -- generation still
-    proceeds (resume cursors come from the attached dataset too), and the
-    new segments simply get saved as a separate dataset by the user.  Also
-    copies interrupted segment dirs (l-* with progress.json but no manifest)
-    so their progress.json survives into the next session.
+    All-or-nothing: if ALL previous dirs fit together with headroom kept
+    free for new generation, everything is copied and the next
+    Save Version accumulates one dataset.  Otherwise NOTHING is copied
+    (partial copies would fill working and leave the disk guard stopping
+    generation at zero segments) and incomplete=True is returned; resume
+    cursors still come from the attached manifests, generation proceeds into
+    the empty working, and this run's output is saved as a NEW dataset.
+    Also carries interrupted segment dirs (l-* with progress.json but no
+    manifest) when copying does happen.
     Returns (copied_dirs, incomplete)."""
     copied = []
-    copied_bytes = 0
     incomplete = False
     free0 = working_free_bytes()          # baselines BEFORE copying starts
     used0 = working_used_bytes()
@@ -300,20 +303,22 @@ def copy_back_previous_chunks(input_chunks):
                 and any(d.glob("shard-*.bin")):
             queue.append((d, "interrupted"))
             have.add(d.name)
-    for src_dir, kind in queue:
+    todo = [(d, kind, _dir_size_bytes(d)) for d, kind in queue
+            if not (WORKING_ROOT / d.name).exists()]
+    total = sum(s for _, _, s in todo)
+    budget = min(max(0, free0 - DISK_RESERVE_BYTES),
+                 max(0, WORKING_QUOTA_BYTES - DISK_RESERVE_BYTES - used0)) \
+        - COPY_BACK_HEADROOM_BYTES
+    if todo and total > max(0, budget):
+        log(f"WARNING: previous chunks total {total / 1e9:.2f} GB do not fit in working with "
+            f"{COPY_BACK_HEADROOM_BYTES / 1e9:.0f} GB generation headroom kept "
+            f"(free={free0 / 1e9:.2f} GB used={used0 / 1e9:.2f} GB quota={WORKING_QUOTA_BYTES / 1e9:.0f} GB). "
+            f"Copying NOTHING back: previous chunks stay in the attached dataset, resume cursors are "
+            f"read from its manifests, and this run's new segments must be saved as a NEW dataset.")
+        return [], True
+    copied_bytes = 0
+    for src_dir, kind, size in todo:
         dest = WORKING_ROOT / src_dir.name
-        if dest.exists():
-            continue
-        size = _dir_size_bytes(src_dir)
-        fits_free = copied_bytes + size <= max(0, free0 - DISK_RESERVE_BYTES)
-        fits_quota = used0 + copied_bytes + size <= max(0, WORKING_QUOTA_BYTES - DISK_RESERVE_BYTES)
-        if not (fits_free and fits_quota):
-            incomplete = True
-            log(f"WARNING: stopping copy-back at {src_dir.name} ({size / 1e9:.2f} GB): "
-                f"working free={free0 / 1e9:.2f} GB used={used0 / 1e9:.2f} GB "
-                f"quota={WORKING_QUOTA_BYTES / 1e9:.0f} GB. Remaining previous chunks stay ONLY in the "
-                f"attached dataset; new segments this run must be saved as a NEW/separate dataset.")
-            break
         log(f"copying previous {kind} {src_dir.name} ({size / 1e9:.2f} GB) into working ...")
         shutil.copytree(src_dir, dest)
         copied.append(dest)
