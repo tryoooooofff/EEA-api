@@ -23,10 +23,11 @@ Generation order (resumable segments, manifest = resume cursor):
                   and tokenize code from the mounted Lots of code .txt files
 
 Disk guard: /kaggle/working is capped at ~20 GB.  Before every segment the
-script checks free space, shrinks the segment to fit (keeping a reserve),
-or stops cleanly with a Save Version prompt -- it never fills the disk
-mid-segment.  A stall watchdog also kills a tokenize subprocess that
-prints nothing for STALL_TIMEOUT_MINUTES (e.g. wedged HF download).
+script checks free space AND bytes already used in working, shrinks the
+segment to fit both (keeping a reserve), or stops cleanly with a Save
+Version prompt -- it never fills the disk mid-segment.  A stall watchdog
+also kills a tokenize subprocess that prints nothing for
+STALL_TIMEOUT_MINUTES (e.g. wedged HF download).
 
 FORCE_GPT2 defaults to True (gate prints measured tok/han=2.523 but
 proceeds, matching the pre-tokenized English).  Only CONFIG needs editing.
@@ -51,6 +52,8 @@ MIN_SEGMENT_TOKENS = 10_000_000
 MAX_SEGMENT_TOKENS = 500_000_000    # per segment (1 GB of .bin) -- frequent save points
 STALL_TIMEOUT_MINUTES = 10          # terminate a tokenize subprocess after this silence
 DISK_RESERVE_BYTES = 1_500_000_000  # keep this much /kaggle/working space free, always
+WORKING_QUOTA_BYTES = 19_000_000_000  # assumed Kaggle working cap (~20 GB); used-bytes guard uses this too
+SCRIPT_VERSION = "2027-01-01-r2"    # printed at startup so logs prove which version ran
 INCLUDE_EN_IN_DATASET = False       # True = also convert en .npy shards into dataset .bin chunks (12.6 GB!)
 TOKENIZER_GATE_TOK_PER_HAN = 1.6    # measured GPT-2 = 2.523 (see README section 2)
 FORCE_GPT2 = True                   # True = proceed with GPT-2 despite the gate
@@ -75,6 +78,24 @@ CODE_LANGUAGE_TARGETS = {
 CODE_FILE_MAP = {  # Lots of code (zavadskyy/lots-of-code) per-language .txt files
     "Python": "python.txt", "Java": "java.txt", "JavaScript": "js.txt",
     "C++": "cpp.txt", "Go": "go.txt", "Rust": "rust.txt", "C": "c.txt",
+}
+CODE_PREFIX_MAP = {  # explicit segment prefixes (C and C++ would otherwise collide as "l-code-c")
+    "Python": "l-code-python", "Java": "l-code-java", "JavaScript": "l-code-js",
+    "C++": "l-code-cpp", "Go": "l-code-go", "Rust": "l-code-rust", "C": "l-code-c",
+}
+CODE_STEM_ALIASES = {  # tolerated filename stems per language (case-insensitive)
+    "JavaScript": ("js", "javascript"), "C++": ("cpp", "c++", "cplusplus", "cplus"),
+    "Python": ("python", "py"), "Java": ("java",), "Go": ("go", "golang"),
+    "Rust": ("rust", "rs"), "C": ("c",),
+}
+# All Lots of code language stems (per its dataset description): used to keep
+# the code dir from ever being mistaken for the Chinese wiki text source.
+CODE_STEMS_ALL = {
+    "abap", "actionscript", "ada", "assembly", "c", "clojure", "cobol", "code",
+    "cpp", "crystal", "csharp", "css", "cuda", "d", "dart", "delphi", "erlang",
+    "fortran", "go", "haskell", "html", "java", "js", "julia", "lua", "matlab",
+    "perl", "php", "prolog", "python", "r", "ruby", "rust", "sas", "scala",
+    "shell", "tex", "vbnet", "xml", "coffeescript", "lisp",
 }
 EN_SHARD_TOKENS = 25_000_000
 INPUT_ROOT = Path(os.environ.get("KAGGLE_INPUT_DIR", "/kaggle/input"))
@@ -102,27 +123,30 @@ def _is_repo(p):
 
 
 def ensure_repo():
-    legacy_clone = WORKING_ROOT / "EEA-api"
-    candidates = []
+    # EEA_API_DIR is the only override (local dev).  On Kaggle we always make a
+    # FRESH clone in scratch: reusing a stale clone (e.g. one left in working
+    # by an older run) can silently run outdated prepare_data code, and a
+    # shallow `git pull --ff-only` may fail without anyone noticing.
     env_dir = os.environ.get("EEA_API_DIR")
-    if env_dir:
-        candidates.append(Path(env_dir))
-    candidates += [Path.cwd(), REPO_CLONE_DEST, legacy_clone]
-    for c in candidates:
-        if _is_repo(c):
-            if c in (REPO_CLONE_DEST, legacy_clone):
-                subprocess.run(["git", "-C", str(c), "pull", "--ff-only"], check=False,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            log(f"repo found at {c}")
-            return c
-    REPO_CLONE_DEST.parent.mkdir(parents=True, exist_ok=True)
-    if REPO_CLONE_DEST.exists() and any(REPO_CLONE_DEST.iterdir()):
-        raise SystemExit(f"{REPO_CLONE_DEST} exists but is not an EEA-api clone; remove it or set EEA_API_DIR")
-    log(f"cloning {REPO_URL} (branch {REPO_BRANCH}) -> {REPO_CLONE_DEST} ...")
-    subprocess.run(["git", "clone", "--depth", "1", "--branch", REPO_BRANCH, REPO_URL, str(REPO_CLONE_DEST)], check=True)
-    if not _is_repo(REPO_CLONE_DEST):
-        raise SystemExit(f"clone finished but l_series/ not found in {REPO_CLONE_DEST}")
-    return REPO_CLONE_DEST
+    if env_dir and _is_repo(env_dir):
+        log(f"repo override EEA_API_DIR={env_dir}")
+        return Path(env_dir)
+    dest = REPO_CLONE_DEST
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        if dest.name != "EEA-api":
+            raise SystemExit(f"refusing to remove unexpected scratch path {dest}; set EEA_API_DIR")
+        shutil.rmtree(dest, ignore_errors=True)
+    last_err = None
+    for attempt in (1, 2):
+        log(f"cloning {REPO_URL} (branch {REPO_BRANCH}) -> {dest} (attempt {attempt}) ...")
+        r = subprocess.run(["git", "clone", "--depth", "1", "--branch", REPO_BRANCH, REPO_URL, str(dest)])
+        if r.returncode == 0 and _is_repo(dest):
+            log(f"repo ready at {dest}")
+            return dest
+        last_err = r.returncode
+        shutil.rmtree(dest, ignore_errors=True)
+    raise SystemExit(f"git clone failed (rc={last_err}); cannot proceed without the repo code")
 
 
 # ---------------- existing chunks (deduped by segment dir name) ----------------
@@ -216,10 +240,23 @@ def working_free_bytes():
     return shutil.disk_usage(WORKING_ROOT).free
 
 
+def working_used_bytes():
+    """Bytes currently inside /kaggle/working (chunk dirs are few-file dirs,
+    so this walk is cheap).  Second input to the disk guard: even if the
+    filesystem's free-space number does not reflect Kaggle's ~20 GB working
+    quota, the used-bytes side still stops us before ENOSPC."""
+    if not WORKING_ROOT.exists():
+        return 0
+    return _dir_size_bytes(WORKING_ROOT)
+
+
 def cap_segment_by_disk(seg_tokens):
-    """Shrink a segment so its .bin output fits in free working space
-    (minus DISK_RESERVE_BYTES).  Returns 0 when not even a minimum segment fits."""
-    alloc_tokens = max(0, working_free_bytes() - DISK_RESERVE_BYTES) // 2
+    """Shrink a segment so its .bin output fits BOTH the filesystem free
+    space and the assumed working quota (minus DISK_RESERVE_BYTES).
+    Returns 0 when not even a minimum segment fits."""
+    by_free = max(0, working_free_bytes() - DISK_RESERVE_BYTES) // 2
+    by_quota = max(0, WORKING_QUOTA_BYTES - working_used_bytes() - DISK_RESERVE_BYTES) // 2
+    alloc_tokens = min(by_free, by_quota)
     if seg_tokens <= alloc_tokens:
         return seg_tokens
     capped = (alloc_tokens // 10_000_000) * 10_000_000
@@ -240,28 +277,50 @@ def _dir_size_bytes(path):
 def copy_back_previous_chunks(input_chunks):
     """Copy previous-session chunk dirs from the attached dataset into
     /kaggle/working, so the next Save Version snapshot contains old + new
-    chunks (Kaggle snapshots working only, attached inputs are not merged)."""
+    chunks (Kaggle snapshots working only, attached inputs are not merged).
+
+    Soft-fails: copies in chronological order until the next chunk no longer
+    fits, then STOPS copying and returns incomplete=True -- generation still
+    proceeds (resume cursors come from the attached dataset too), and the
+    new segments simply get saved as a separate dataset by the user.  Also
+    copies interrupted segment dirs (l-* with progress.json but no manifest)
+    so their progress.json survives into the next session.
+    Returns (copied_dirs, incomplete)."""
     copied = []
     copied_bytes = 0
-    for c in input_chunks:
-        dest = WORKING_ROOT / c["dir"].name
+    incomplete = False
+    free0 = working_free_bytes()          # baselines BEFORE copying starts
+    used0 = working_used_bytes()
+    queue = [(c["dir"], "chunk") for c in input_chunks]
+    # interrupted segments from the attached dataset (no manifest yet)
+    have = {p.name for p, _ in queue}
+    for prog in sorted(INPUT_ROOT.rglob("progress.json")):
+        d = prog.parent
+        if d.name.startswith("l-") and d.name not in have and not (d / "manifest.json").exists() \
+                and any(d.glob("shard-*.bin")):
+            queue.append((d, "interrupted"))
+            have.add(d.name)
+    for src_dir, kind in queue:
+        dest = WORKING_ROOT / src_dir.name
         if dest.exists():
             continue
-        size = _dir_size_bytes(c["dir"])
-        if copied_bytes + size > max(0, working_free_bytes() - DISK_RESERVE_BYTES):
-            raise SystemExit(
-                f"Previous dataset chunk {c['dir'].name} ({size / 1e9:.2f} GB) does not fit in "
-                f"/kaggle/working (free {working_free_bytes() / 1e9:.2f} GB, reserve "
-                f"{DISK_RESERVE_BYTES / 1e9:.1f} GB). One Kaggle output snapshot is capped at ~20 GB, "
-                f"so this dataset can no longer be extended in a single version -- save new "
-                f"segments as a separate dataset instead.")
-        log(f"copying previous chunk {c['dir'].name} ({size / 1e9:.2f} GB) into working ...")
-        shutil.copytree(c["dir"], dest)
+        size = _dir_size_bytes(src_dir)
+        fits_free = copied_bytes + size <= max(0, free0 - DISK_RESERVE_BYTES)
+        fits_quota = used0 + copied_bytes + size <= max(0, WORKING_QUOTA_BYTES - DISK_RESERVE_BYTES)
+        if not (fits_free and fits_quota):
+            incomplete = True
+            log(f"WARNING: stopping copy-back at {src_dir.name} ({size / 1e9:.2f} GB): "
+                f"working free={free0 / 1e9:.2f} GB used={used0 / 1e9:.2f} GB "
+                f"quota={WORKING_QUOTA_BYTES / 1e9:.0f} GB. Remaining previous chunks stay ONLY in the "
+                f"attached dataset; new segments this run must be saved as a NEW/separate dataset.")
+            break
+        log(f"copying previous {kind} {src_dir.name} ({size / 1e9:.2f} GB) into working ...")
+        shutil.copytree(src_dir, dest)
         copied.append(dest)
         copied_bytes += size
     if copied:
-        log(f"copied back {len(copied)} previous chunk(s), {copied_bytes / 1e9:.2f} GB total")
-    return copied
+        log(f"copied back {len(copied)} previous dir(s), {copied_bytes / 1e9:.2f} GB total")
+    return copied, incomplete
 
 
 def cleanup_working():
@@ -334,8 +393,8 @@ def discover_wiki_dir(input_root, chunk_dirs, exclude_dirs=()):
     for f in input_root.rglob("*"):
         if not f.is_file() or _under_any(f.parent, exclude):
             continue
-        if f.name.lower() in code_filenames:
-            continue  # Lots of code per-language files are not wiki text
+        if f.name.lower() in code_filenames or f.stem.lower() in CODE_STEMS_ALL:
+            continue  # Lots of code per-language files are not wiki text (any case/alias)
         if _is_wiki_text_file(f):
             rel = f.relative_to(input_root)
             top = _top_dir(input_root, rel.parts, f.parent)
@@ -363,22 +422,44 @@ def discover_en_dir(input_root, chunk_dirs):
 
 
 def discover_code_dir(input_root, chunk_dirs):
-    """Mounted Lots of code dir: parent containing the per-language .txt files."""
+    """Mounted Lots of code dir: parent containing the per-language .txt files.
+    Case-insensitive stem matching (python.txt / Python.TXT / js.txt all count)."""
     if CODE_DIR_OVERRIDE:
         return Path(CODE_DIR_OVERRIDE)
     if not Path(input_root).exists():
         return None
-    matched = {}  # parent -> [set of filenames, total bytes]
-    for fname in CODE_FILE_MAP.values():
-        for f in input_root.rglob(fname):
-            if _under_any(f.parent, chunk_dirs):
-                continue
-            entry = matched.setdefault(f.parent, [set(), 0])
-            entry[0].add(fname)
-            entry[1] += f.stat().st_size
+    wanted = set()
+    for stems in CODE_STEM_ALIASES.values():
+        wanted.update(stems)
+    matched = {}  # parent -> [set of stems, total bytes]
+    for f in input_root.rglob("*.txt"):
+        stem = f.stem.lower()
+        if stem not in wanted or _under_any(f.parent, chunk_dirs):
+            continue
+        entry = matched.setdefault(f.parent, [set(), 0])
+        entry[0].add(stem)
+        entry[1] += f.stat().st_size
     if not matched:
         return None
     return max(matched, key=lambda p: (len(matched[p][0]), matched[p][1]))
+
+
+def resolve_code_file(code_dir, lang):
+    """Find the actual file for a language inside the Lots of code dir,
+    tolerating case and stem aliases (e.g. JavaScript -> js.txt)."""
+    if not code_dir:
+        return None
+    code_dir = Path(code_dir)
+    wanted = {s.lower() for s in CODE_STEM_ALIASES.get(lang, ())}
+    wanted.add(Path(CODE_FILE_MAP[lang]).stem.lower())
+    wanted.add(lang.lower())
+    for f in sorted(code_dir.iterdir()):
+        if f.is_file() and f.stem.lower() in wanted and f.name.lower().endswith(".txt"):
+            return f
+    for f in code_dir.rglob("*.txt"):
+        if f.stem.lower() in wanted:
+            return f
+    return None
 
 
 # ---------------- planning ----------------
@@ -390,7 +471,7 @@ def estimate_segment_tokens(rate):
     return int(min(MAX_SEGMENT_TOKENS, max(MIN_SEGMENT_TOKENS, est)))
 
 
-def _next_code_job(state, segment_tokens, code_available=True):
+def _next_code_job(state, segment_tokens, code_available=True, code_langs=None):
     if not code_available:
         return None
     code = state["code_tokens"]
@@ -401,6 +482,8 @@ def _next_code_job(state, segment_tokens, code_available=True):
 
     best = None
     for lang, target in CODE_LANGUAGE_TARGETS.items():
+        if code_langs is not None and lang not in code_langs:
+            continue  # file for this language was not found in the mounted code dir
         p = src(f"code:{lang}")
         if p["exhausted"]:
             continue
@@ -411,13 +494,14 @@ def _next_code_job(state, segment_tokens, code_available=True):
         return None
     remaining, lang, p = best
     return {"source_key": f"code:{lang}", "stream": "code", "source_type": "local", "lang": lang,
-            "prefix": "l-code-" + re.sub(r"[^a-z0-9]+", "-", lang.lower()).strip("-"),
+            "prefix": CODE_PREFIX_MAP.get(
+                lang, "l-code-" + re.sub(r"[^a-z0-9]+", "-", lang.lower()).strip("-")),
             "skip_docs": p["docs_seen_total"],
             "segment_cap_tokens": min(remaining, CODE_TARGET_TOKENS - code),
             "desired_tokens": segment_tokens}
 
 
-def plan_next(state, segment_tokens, en_available=True, code_available=True):
+def plan_next(state, segment_tokens, en_available=True, code_available=True, code_langs=None):
     zh = state["zh_tokens"]
     en = state["en_tokens"]
     per = state["per_source"]
@@ -438,7 +522,7 @@ def plan_next(state, segment_tokens, en_available=True, code_available=True):
                     "segment_cap_tokens": EN_TARGET_TOKENS - en, "desired_tokens": segment_tokens}
     ocsg = src("zh_ocsg")
     ocsg_active = zh < ZH_TARGET_TOKENS and not ocsg["exhausted"]
-    code_job = _next_code_job(state, segment_tokens, code_available) if state["code_tokens"] < CODE_TARGET_TOKENS else None
+    code_job = _next_code_job(state, segment_tokens, code_available, code_langs) if state["code_tokens"] < CODE_TARGET_TOKENS else None
     if ocsg_active and code_job is not None:
         code_segments = sum(p["segments"] for k, p in per.items() if k.startswith("code:"))
         if ocsg["segments"] > code_segments:
@@ -518,8 +602,13 @@ def build_prepare_command(repo, job, out_dir, wiki_dir, code_dir, segment_tokens
            "--source-type", job["source_type"], "--max-tokens", str(int(segment_tokens)),
            "--tokenizer", tokenizer_arg, "--skip-docs", str(int(job["skip_docs"]))]
     if job["stream"] == "code":
+        code_file = resolve_code_file(code_dir, job["lang"])
+        if code_file is None:
+            raise SystemExit(
+                f"code file for {job['lang']} not found in {code_dir}. "
+                f"Files there: {sorted(p.name for p in Path(code_dir).iterdir())[:40]}")
         cmd += ["--source-config", job["lang"], "--block-chars", "8192",
-                "--source-path", str(Path(code_dir) / CODE_FILE_MAP[job["lang"]])]
+                "--source-path", str(code_file)]
     elif job["source_type"] == "local":
         cmd += ["--source-path", str(wiki_dir)]
     elif job["stream"] == "zh":
@@ -626,23 +715,37 @@ def run_en_segment(repo, job, out_dir, en_dir, seg_tokens):
 
 
 def main():
-    log(f"input={INPUT_ROOT} working={WORKING_ROOT} scratch={SCRATCH_ROOT}")
+    log(f"prep-only {SCRIPT_VERSION}  input={INPUT_ROOT} working={WORKING_ROOT} scratch={SCRATCH_ROOT}")
+    if INPUT_ROOT.exists():
+        log("input top-level: " + ", ".join(sorted(p.name for p in INPUT_ROOT.iterdir())))
+    WORKING_ROOT.mkdir(parents=True, exist_ok=True)
+    if WORKING_ROOT.exists():
+        log("working top-level (before): " + ", ".join(sorted(p.name for p in WORKING_ROOT.iterdir()))[:500])
     repo = ensure_repo()
 
-    chunks = scan_chunks([INPUT_ROOT, WORKING_ROOT])
-    chunk_dirs = [c["dir"] for c in chunks]
     # Copy previous-session chunks into working so the next saved dataset
     # version accumulates instead of replacing (Kaggle snapshots working only).
-    copy_back_previous_chunks(scan_chunks([INPUT_ROOT]))
+    _copied, copy_incomplete = copy_back_previous_chunks(scan_chunks([INPUT_ROOT]))
     chunks = scan_chunks([INPUT_ROOT, WORKING_ROOT])
     chunk_dirs = [c["dir"] for c in chunks]
     code_dir = discover_code_dir(INPUT_ROOT, chunk_dirs)
     wiki_dir = discover_wiki_dir(INPUT_ROOT, chunk_dirs, exclude_dirs=[code_dir] if code_dir else [])
     en_dir = discover_en_dir(INPUT_ROOT, chunk_dirs)
+    code_langs = []
+    if code_dir is not None:
+        for lang in CODE_LANGUAGE_TARGETS:
+            f = resolve_code_file(code_dir, lang)
+            if f is not None:
+                code_langs.append(lang)
+        log(f"code files resolved: " + ", ".join(
+            f"{lang}={resolve_code_file(code_dir, lang).name}" for lang in code_langs)
+            + ("" if len(code_langs) == len(CODE_LANGUAGE_TARGETS)
+               else f"  MISSING: {[l for l in CODE_LANGUAGE_TARGETS if l not in code_langs]}"))
     log(f"wiki source dir: {wiki_dir}")
     log(f"en source dir: {en_dir}")
     log(f"code source dir: {code_dir}")
-    log(f"working free space: {working_free_bytes() / 1e9:.2f} GB (reserve {DISK_RESERVE_BYTES / 1e9:.1f} GB)")
+    log(f"working free={working_free_bytes() / 1e9:.2f} GB used={working_used_bytes() / 1e9:.2f} GB "
+        f"(quota {WORKING_QUOTA_BYTES / 1e9:.0f} GB, reserve {DISK_RESERVE_BYTES / 1e9:.1f} GB)")
     state = summarize_chunks(chunks)
     print_state(state)
 
@@ -683,7 +786,7 @@ def main():
             log(f"session budget {SESSION_BUDGET_MINUTES} min reached; stopping before a new segment")
             break
         job = plan_next(state, FIRST_SEGMENT_TOKENS, en_available=en_generation,
-                        code_available=code_dir is not None)
+                        code_available=bool(code_langs), code_langs=code_langs or None)
         if job is None:
             log("all reachable stream targets are satisfied (or sources exhausted); dataset generation done")
             break
@@ -746,6 +849,9 @@ def main():
     print_state(summarize_chunks(scan_chunks([INPUT_ROOT, WORKING_ROOT])))
     log("working top-level (saved dataset will contain only these chunk dirs): "
         + ", ".join(sorted(p.name for p in WORKING_ROOT.iterdir())))
+    if copy_incomplete:
+        log("WARNING: copy-back was incomplete (working quota) -- cumulative state above includes chunks "
+            "that exist ONLY in the attached dataset. Save this run's output as a NEW dataset.")
     log("SAVE VERSION now (create/update dataset 'l-series-data-v1') before ending the session.")
 
 
