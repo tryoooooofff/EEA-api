@@ -194,7 +194,7 @@ def discover_local_files(source_path: str):
     for f in sorted(p.rglob("*")):
         if not f.is_file():
             continue
-        if f.name.endswith(".txt.gz") or f.suffix in exts:
+        if f.name.lower().endswith(".txt.gz") or f.suffix.lower() in exts:
             files.append(f)
     if not files:
         raise FileNotFoundError(f"no .txt/.txt.gz/.jsonl/.parquet files under {p}")
@@ -203,11 +203,11 @@ def discover_local_files(source_path: str):
 
 def iter_local_records(source_path: str, stream):
     for f in discover_local_files(source_path):
-        if f.name.endswith(".txt.gz"):
+        if f.name.lower().endswith(".txt.gz"):
             yield from _iter_txt_gz(f)
-        elif f.suffix == ".parquet":
+        elif f.suffix.lower() == ".parquet":
             yield from _iter_parquet_file(f, stream)
-        elif f.suffix == ".jsonl":
+        elif f.suffix.lower() == ".jsonl":
             yield from _iter_jsonl_file(f, stream)
         else:
             yield from _iter_txt_file(f)

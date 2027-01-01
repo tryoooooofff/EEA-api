@@ -186,14 +186,51 @@ def summarize_chunks(chunks):
     return state
 
 
+def _is_wiki_text_file(path):
+    # Formats prepare_data.py can read as local text; case-insensitive.
+    # NOTE: plain ".txt" must be included -- some Kaggle wiki uploads are
+    # uncompressed .txt, and missing them makes discovery return None.
+    name = path.name.lower()
+    return name.endswith(".txt.gz") or name.endswith(".txt") or name.endswith(".jsonl") or name.endswith(".parquet")
+
+
+def describe_input_tree(input_root, max_depth=3, max_lines=150):
+    root = Path(input_root)
+    if not root.exists():
+        return f"{root} does not exist"
+    lines = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        filenames.sort()
+        rel = Path(dirpath).relative_to(root)
+        depth = 0 if str(rel) == "." else len(rel.parts)
+        if depth >= max_depth:
+            dirnames[:] = []  # do not descend further
+        lines.append(f"{'  ' * depth}{Path(dirpath).name}/  ({len(filenames)} files)")
+        for fn in filenames[:10]:
+            try:
+                sz = (Path(dirpath) / fn).stat().st_size
+            except OSError:
+                sz = -1
+            lines.append(f"{'  ' * depth}  {fn}  {sz:,} bytes")
+        if len(filenames) > 10:
+            lines.append(f"{'  ' * depth}  ... (+{len(filenames) - 10} more files)")
+        if len(lines) >= max_lines:
+            lines.append("... (tree truncated)")
+            break
+    return "\n".join(lines) if lines else "(empty)"
+
+
 def discover_wiki_dir(input_root, chunk_dirs):
     if WIKI_DIR_OVERRIDE:
         return Path(WIKI_DIR_OVERRIDE)
+    if not Path(input_root).exists():
+        return None
     by_top = {}
     for f in input_root.rglob("*"):
         if not f.is_file() or _under_any(f.parent, chunk_dirs):
             continue
-        if f.name.endswith(".txt.gz") or f.suffix in (".jsonl", ".parquet"):
+        if _is_wiki_text_file(f):
             try:
                 rel = f.relative_to(input_root)
             except ValueError:
@@ -382,8 +419,11 @@ def do_prep(repo):
     wiki_state = state["per_source"].get("zh_wiki")
     if not (wiki_state and wiki_state["exhausted"]):
         if wiki_dir is None:
-            raise SystemExit("No Chinese Wikipedia text source found under /kaggle/input. "
-                             "Attach the wiki dataset to this notebook, or set WIKI_DIR_OVERRIDE.")
+            log("wiki source NOT found. Contents of /kaggle/input (depth<=%d):\n%s"
+                % (3, describe_input_tree(INPUT_ROOT)))
+            raise SystemExit("No Chinese Wikipedia text source found under /kaggle/input "
+                             "(look at the tree printed above). Attach the wiki dataset to this "
+                             "notebook, check its file extensions, or set WIKI_DIR_OVERRIDE.")
         tokenizer_gate(repo, wiki_dir)
 
     rates = {}
