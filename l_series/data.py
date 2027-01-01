@@ -1,9 +1,14 @@
 """Token-stream data loading for L-series pretraining.
 
-Corpus format (what ``prepare_data.py`` writes, and what the Kaggle English
-FineWeb-Edu shards already are): raw ``uint16`` little-endian token ids in
-``.bin`` shard files, many shards per logical stream.  A logical stream is
-the concatenation of its shard files in sorted order.
+Corpus format (what ``prepare_data.py`` writes): raw ``uint16`` little-endian
+token ids in ``.bin`` shard files, many shards per logical stream.  A logical
+stream is the concatenation of its shard files in sorted order.
+
+The Kaggle English FineWeb-Edu upload (``namanchanana/fineweb``) instead
+stores each shard as a ``.npy`` file holding a 1-D ``uint16`` array.  The
+loader understands those too: it parses the small .npy header, counts tokens
+from the declared shape, and reads payloads at the header offset -- so the
+mounted dataset can be trained from directly, without a 20 GB conversion.
 
 Sampling is *stateless and deterministic*: a global sequence id (derived from
 the optimizer step, micro-batch index, rank, and batch geometry) maps to
@@ -20,7 +25,9 @@ loader logic can be unit-tested without torch/numpy installed.
 """
 
 import array
+import ast
 import os
+import struct
 import sys
 from bisect import bisect_right
 from collections import Counter
@@ -30,13 +37,57 @@ TOKEN_DTYPE = "uint16"
 _BYTES_PER_TOKEN = 2
 
 
+def _npy_data_layout(path: Path):
+    """Return (payload byte offset, token count) for a 1-D uint16 .npy file."""
+    with open(path, "rb") as fh:
+        prefix = fh.read(8)
+        if len(prefix) < 8 or prefix[:6] != b"\x93NUMPY":
+            raise ValueError(f"{path}: not a .npy file (bad magic)")
+        major = prefix[6]
+        if major == 1:
+            raw = fh.read(2)
+            if len(raw) < 2:
+                raise ValueError(f"{path}: truncated .npy header")
+            (hlen,) = struct.unpack("<H", raw)
+            offset = 10
+        elif major in (2, 3):
+            raw = fh.read(4)
+            if len(raw) < 4:
+                raise ValueError(f"{path}: truncated .npy header")
+            (hlen,) = struct.unpack("<I", raw)
+            offset = 12
+        else:
+            raise ValueError(f"{path}: unsupported .npy format version {major}.{prefix[7]}")
+        header = fh.read(hlen).decode("latin1")
+    try:
+        info = ast.literal_eval(header.strip())
+    except Exception as e:
+        raise ValueError(f"{path}: cannot parse .npy header {header!r}") from e
+    descr = info.get("descr")
+    if descr not in ("<u2", "|u2"):
+        raise ValueError(f"{path}: .npy dtype {descr!r} is not uint16 ('<u2')")
+    if info.get("fortran_order"):
+        raise ValueError(f"{path}: Fortran-order .npy arrays are not supported")
+    shape = info.get("shape")
+    if not isinstance(shape, tuple) or len(shape) != 1:
+        raise ValueError(f"{path}: expected a 1-D .npy array, got shape {shape!r}")
+    count = int(shape[0])
+    payload_off = offset + hlen
+    size = os.path.getsize(path)
+    if size != payload_off + count * _BYTES_PER_TOKEN:
+        raise ValueError(
+            f"{path}: .npy payload size mismatch (file {size} bytes, "
+            f"header offset {payload_off} + {count} tokens x 2 bytes)")
+    return payload_off, count
+
+
 def _is_val_shard(path: Path) -> bool:
     parts = path.stem.lower().replace("-", "_").split("_")
     return any(p in ("val", "valid", "validation", "test", "eval") for p in parts)
 
 
 def discover_bin_files(dirs, include_val=False):
-    """Collect .bin shard files under files/dirs (recursive).
+    """Collect .bin/.npy shard files under files/dirs (recursive).
 
     Ordering contract (important for resume-by-step): directories/files are
     taken in the order given on the command line, and only *within* each
@@ -50,9 +101,9 @@ def discover_bin_files(dirs, include_val=False):
     for d in dirs or []:
         p = Path(d)
         if p.is_file():
-            candidates = [p] if p.suffix == ".bin" else []
+            candidates = [p] if p.suffix.lower() in (".bin", ".npy") else []
         elif p.is_dir():
-            candidates = sorted(p.rglob("*.bin"))
+            candidates = sorted([*p.rglob("*.bin"), *p.rglob("*.npy")])
         else:
             raise FileNotFoundError(f"token shard path not found: {p}")
         for f in candidates:
@@ -61,7 +112,7 @@ def discover_bin_files(dirs, include_val=False):
             seen.add(f)
             files.append(f)
     if not files:
-        raise FileNotFoundError(f"no .bin token shards found under: {list(dirs or [])}")
+        raise FileNotFoundError(f"no .bin/.npy token shards found under: {list(dirs or [])}")
     return files
 
 
@@ -71,16 +122,22 @@ class TokenStream:
     def __init__(self, dirs, name="", include_val=False):
         self.name = name
         self.files = discover_bin_files(dirs, include_val=include_val)
-        self._starts = []   # global token offset of each file
-        self._counts = []   # tokens per file
+        self._starts = []        # global token offset of each file
+        self._counts = []        # tokens per file
+        self._byte_offsets = []  # payload start within each file (0 for .bin, header size for .npy)
         total = 0
         for f in self.files:
-            size = os.path.getsize(f)
-            if size % _BYTES_PER_TOKEN != 0:
-                raise ValueError(f"{f}: file size {size} is not a multiple of 2 bytes (uint16 tokens)")
-            n = size // _BYTES_PER_TOKEN
+            if f.suffix.lower() == ".npy":
+                byte_off, n = _npy_data_layout(f)
+            else:
+                byte_off = 0
+                size = os.path.getsize(f)
+                if size % _BYTES_PER_TOKEN != 0:
+                    raise ValueError(f"{f}: file size {size} is not a multiple of 2 bytes (uint16 tokens)")
+                n = size // _BYTES_PER_TOKEN
             self._starts.append(total)
             self._counts.append(n)
+            self._byte_offsets.append(byte_off)
             total += n
         self.total_tokens = total
         self._last_path = None
@@ -115,7 +172,7 @@ class TokenStream:
             file_off = pos - self._starts[idx]
             take = min(remaining, self._counts[idx] - file_off)
             fh = self._handle_for(self.files[idx])
-            fh.seek(file_off * _BYTES_PER_TOKEN)
+            fh.seek(self._byte_offsets[idx] + file_off * _BYTES_PER_TOKEN)
             raw = fh.read(take * _BYTES_PER_TOKEN)
             if len(raw) != take * _BYTES_PER_TOKEN:
                 raise IOError(f"short read on {self.files[idx]} at token {file_off}")

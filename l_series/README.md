@@ -48,7 +48,7 @@ python l_series/measure_tokenizer.py --tokenizer-json gpt2 --spm-model spm.model
 
 | 流 | 占比 | 目标 token | 来源 | 制备方式 |
 |---|---|---|---|---|
-| 中文 zh | 55% | 9.9B | ① Plaintext Wikipedia Chinese（Kaggle 挂载，本地文件）② `opencsg/chinese-fineweb-edu`（HF 流式） | ① 先全量，预计只能提供其中一部分（实际数以 `manifest.json` 为准）；② 用流式读取补足到 9.9B |
+| 中文 zh | 55% | 9.9B | ① Plaintext Wikipedia (Chinese)（Kaggle `ffatty/plaintext-wikipedia-full-chinese`，未压缩 `.txt` 分片）② `opencsg/chinese-fineweb-edu`（HF 流式） | ① 先全量，预计只能提供其中一部分（实际数以 `manifest.json` 为准）；② 用流式读取补足到 9.9B |
 | 英文 en | 35% | 6.3B | FineWeb-Edu 9.95B GPT-2 shards（Kaggle 挂载） | 预分词 `.bin` 直接挂载，不重分词；训练按顺序只消费前 6.3B（30h 实际只碰前段），`val` 分片自动排除 |
 | 代码 code | 10% | 1.8B | **`HuggingFaceTB/stack-edu`**（HF 流式，按语言 config 逐个跑） | 流式边下边分词写出 uint16 shards |
 

@@ -81,7 +81,7 @@ def build_parser():
     p = argparse.ArgumentParser(description="L-series step-1 pretraining")
     # data
     p.add_argument("--zh-dir", action="append", required=True, help="dir(s) with zh .bin shards (repeatable)")
-    p.add_argument("--en-dir", action="append", required=True, help="dir(s) with en .bin shards (repeatable)")
+    p.add_argument("--en-dir", action="append", required=True, help="dir(s) with en .bin/.npy shards (repeatable)")
     p.add_argument("--code-dir", action="append", required=True, help="dir(s) with code .bin shards (repeatable)")
     p.add_argument("--zh-weight", type=float, default=0.55)
     p.add_argument("--en-weight", type=float, default=0.35)

@@ -246,10 +246,13 @@ def discover_en_dirs(input_root, chunk_dirs):
     if EN_DIR_OVERRIDE:
         return [Path(EN_DIR_OVERRIDE)]
     by_parent = {}
-    for f in input_root.rglob("*.bin"):
-        if _under_any(f.parent, chunk_dirs):
-            continue
-        by_parent[f.parent] = by_parent.get(f.parent, 0) + f.stat().st_size
+    # English shards on Kaggle are .npy uint16 arrays (namanchanana/fineweb);
+    # our own prepared chunks are .bin.  Accept both.
+    for pattern in ("*.bin", "*.npy"):
+        for f in input_root.rglob(pattern):
+            if _under_any(f.parent, chunk_dirs):
+                continue
+            by_parent[f.parent] = by_parent.get(f.parent, 0) + f.stat().st_size
     return [p for p, _ in sorted(by_parent.items(), key=lambda kv: str(kv[0]))]
 
 
