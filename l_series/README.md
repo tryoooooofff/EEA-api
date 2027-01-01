@@ -42,14 +42,14 @@ python l_series/measure_tokenizer.py --tokenizer-json gpt2 --spm-model spm.model
   --sample zh=/tmp/toksamples/zh.txt --sample en=/tmp/toksamples/en.txt --sample code=/tmp/toksamples/code.txt
 ```
 
-若实测 GPT-2 在中文上 `tok/han` 明显偏高（经验门槛 >1.6）且计划不止 30h 而要长期接力训练，**在第一条 GPU 腿之前**就切到 48k–64k 中英代码混合 BPE（三路统一重分词；英文改从 HF `HuggingFaceFW/fineweb-edu` 的 `sample-10BT` 配置流式重分词，`prepare_data.py --stream en` 已支持任意 tokenizers 词表）——GPU 时间远比 CPU 分词时间贵，词表切换要在还没有任何已训检查点时做。若只是先跑通管线验证 loss，GPT-2 词表照样成立。
+若实测 GPT-2 在中文上 `tok/han` 明显偏高（经验门槛 >1.6）且计划不止 30h 而要长期接力训练，**在第一条 GPU 腿之前**就切到 48k–64k 中英代码混合 BPE（三路统一重分词；英文改从 HF `HuggingFaceFW/fineweb-edu` 的 `sample-10BT` 配置流式重分词，`prepare_data.py --stream en` 已支持任意 tokenizers 词表）——GPU 时间远比 CPU 分词时间贵，词表切换要在还没有任何已训检查点时做。若只是先跑通管线验证 loss，GPT-2 词表照样成立。（注：2027-01 在 Kaggle 用真实维基样本实测，GPT-2 `tok/han=2.523`、`tok/char=1.662`，仓库 SPM 同样本 `tok/han=1.115`、`tok/char=0.735`，GPT-2 多用约 2.26 倍 token——门槛实测触发。确定长期接力训练时应在首条 GPU 腿前切 48k–64k 混合词表；仅先生成 GPT-2 版数据集跑通管线时用 `FORCE_GPT2=True`。）
 
 ## 3. 语料配比与来源（18B 预算）
 
 | 流 | 占比 | 目标 token | 来源 | 制备方式 |
 |---|---|---|---|---|
 | 中文 zh | 55% | 9.9B | ① Plaintext Wikipedia (Chinese)（Kaggle `ffatty/plaintext-wikipedia-full-chinese`，未压缩 `.txt` 分片）② `opencsg/chinese-fineweb-edu`（HF 流式） | ① 先全量，预计只能提供其中一部分（实际数以 `manifest.json` 为准）；② 用流式读取补足到 9.9B |
-| 英文 en | 35% | 6.3B | FineWeb-Edu 9.95B GPT-2 shards（Kaggle 挂载） | 预分词 `.bin` 直接挂载，不重分词；训练按顺序只消费前 6.3B（30h 实际只碰前段），`val` 分片自动排除 |
+| 英文 en | 35% | 6.3B | FineWeb-Edu 9.95B GPT-2 shards（Kaggle `namanchanana/fineweb`） | 预分词 `.npy`（uint16）分片直接挂载、不重分词，`data.py` 加载器已透明支持 `.npy`（99 train + 1 val）；训练按顺序只消费前 6.3B（30h 实际只碰前段），`val` 分片自动排除 |
 | 代码 code | 10% | 1.8B | **`HuggingFaceTB/stack-edu`**（HF 流式，按语言 config 逐个跑） | 流式边下边分词写出 uint16 shards |
 
 备选与核实说明：

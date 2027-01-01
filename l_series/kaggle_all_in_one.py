@@ -221,6 +221,17 @@ def describe_input_tree(input_root, max_depth=3, max_lines=150):
     return "\n".join(lines) if lines else "(empty)"
 
 
+def _top_dir(input_root, rel_parts, parent):
+    # Kaggle now mounts under /kaggle/input/datasets/<owner>/<slug>/...
+    # (and notebooks/models similarly).  Group by that dataset dir, not by
+    # the first path component, or all datasets merge into /kaggle/input/datasets.
+    if len(rel_parts) >= 3 and rel_parts[0] in ("datasets", "notebooks", "models", "competitions"):
+        return Path(input_root) / rel_parts[0] / rel_parts[1] / rel_parts[2]
+    if len(rel_parts) > 1:
+        return Path(input_root) / rel_parts[0]
+    return parent
+
+
 def discover_wiki_dir(input_root, chunk_dirs):
     if WIKI_DIR_OVERRIDE:
         return Path(WIKI_DIR_OVERRIDE)
@@ -235,7 +246,7 @@ def discover_wiki_dir(input_root, chunk_dirs):
                 rel = f.relative_to(input_root)
             except ValueError:
                 continue
-            top = input_root / rel.parts[0] if len(rel.parts) > 1 else f.parent
+            top = _top_dir(input_root, rel.parts, f.parent)
             by_top[top] = by_top.get(top, 0) + f.stat().st_size
     if not by_top:
         return None
