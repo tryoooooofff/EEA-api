@@ -164,7 +164,7 @@ torchrun --standalone --nproc_per_node=2 l_series/train.py \
 | `train.py` | DDP 训练：定时日志、定时原子保存 `.pt`、精确续训、信号优雅退出 |
 | `launch_train.sh` | Kaggle 双卡启动模板（改 4 个路径即可，默认带 NCCL_P2P_DISABLE 保险） |
 | `kaggle_all_in_one.py` | 整段替换 Kaggle 默认 Cell 的一键脚本：自动发现挂载与已有 chunk（读 manifest 续跑）、测词表门槛、按 segment 循环备料（`MODE="prep"`），或一键组装命令启动 bench/formal/resume 训练腿（GPU 会话改 `MODE`） |
-| `kaggle_prep_only.py` | 只生成数据集的精简版整段 Cell：无任何训练代码，CPU 会话运行后 Save Version 即得到 `l-series-data-v1` 数据集，下一会话挂上它再跑同一段代码自动续段 |
+| `kaggle_prep_only.py` | 只生成完整数据集（zh+en+code）的整段 Cell：无训练代码；维基/OpenCSG/Stack-Edu 分词写 chunk + 英文 `.npy` shards 转 `.bin` chunk（目标 en 6.3B），`FORCE_GPT2` 默认开（打印实测 tok/han）；Save Version 得到 `l-series-data-v1`，下一会话挂上它跑同一段代码自动续段 |
 | `measure_tokenizer.py` | 在真实样本上对比 GPT-2 与 SPM 的 tok/字、bytes/tok（词表决策门用） |
 | `test_smoke.py` | 冒烟测试：数据配比/分片跨界/多卡不重不漏、模型参数量/反向/检查点重算/滑动窗口局部性/生成 |
 | `requirements.txt` | 训练侧依赖（Kaggle 已预装，裸机才需装） |
