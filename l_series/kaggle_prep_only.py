@@ -1,39 +1,42 @@
-"""Kaggle: generate the complete L-series corpus dataset (zh + en + code).
+"""Kaggle: generate the L-series corpus dataset (zh (+en) + code).
 
 Paste THE WHOLE FILE over the default cell in a CPU notebook, attach the
 Plaintext Wikipedia (Chinese), FineWeb-Edu and Lots of code datasets,
-turn Internet=On, and run it.  It generates resumable uint16 chunk dirs
-under /kaggle/working/l-* in this order:
+turn Internet=On, and run it.
 
+Output cleanliness: the repo clone and the tokenizer cache live in /tmp
+(scratch, never saved), so /kaggle/working contains ONLY the generated
+l-* chunk dirs -- Save Version turns that into a clean dataset with no
+repository mixed in.  At startup, chunk dirs from a previously saved
+dataset attached as input are copied back into /kaggle/working first
+(Kaggle dataset versions snapshot /kaggle/working only), so each new
+version accumulates all chunks.  Never rename/reorder chunk dirs.
+
+Generation order (resumable segments, manifest = resume cursor):
   1. zh wiki   -- tokenize the mounted Chinese Wikipedia .txt shards
-  2. en        -- convert the mounted FineWeb-Edu .npy shards (GPT-2 tokens
-                  already) into .bin chunks, up to 6.3B tokens
+  2. en        -- OPTIONAL (default off): convert mounted FineWeb-Edu .npy
+                  shards to .bin chunks.  Training reads the mounted .npy
+                  directly, so converting only duplicates 12.6 GB into the
+                  dataset and eats the 20 GB working quota -- leave off
+                  unless you specifically need en .bin chunks.
   3. zh ocsg / code -- interleaved: stream-tokenize OpenCSG Chinese from HF,
                   and tokenize code from the mounted Lots of code .txt files
 
-Chunk manifests (docs_seen_total / token totals) are the resume cursors:
-Save Version (create/update private dataset `l-series-data-v1`) before
-ending a session, attach that dataset next session, run this same cell
-again, and it continues.  Never rename/reorder existing chunk dirs.
+Disk guard: /kaggle/working is capped at ~20 GB.  Before every segment the
+script checks free space, shrinks the segment to fit (keeping a reserve),
+or stops cleanly with a Save Version prompt -- it never fills the disk
+mid-segment.  A stall watchdog also kills a tokenize subprocess that
+prints nothing for STALL_TIMEOUT_MINUTES (e.g. wedged HF download).
 
-Robustness notes (Kaggle + HF Hub):
-- HF_HUB_DISABLE_XET=1 is forced: on Kaggle's proxy the Xet protocol hangs
-  on large files while plain HTTP works.
-- The GPT-2 tokenizer is downloaded once to /kaggle/working/hf-cache.
-- Each tokenize subprocess runs under a stall watchdog: if it prints
-  nothing for STALL_TIMEOUT_MINUTES it is terminated; Save Version then
-  rerun the cell to resume that segment from its progress.json.
-
-FORCE_GPT2 defaults to True: the gate still measures and prints GPT-2
-tok/han on a real Chinese sample (measured 2.523 on Kaggle), but proceeds
-with a warning, matching the pre-tokenized English shards.  Only the
-CONFIG block below needs editing.
+FORCE_GPT2 defaults to True (gate prints measured tok/han=2.523 but
+proceeds, matching the pre-tokenized English).  Only CONFIG needs editing.
 """
 
 import json
 import os
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -45,8 +48,10 @@ SESSION_BUDGET_MINUTES = 600        # stop launching new segments after this
 FIRST_SEGMENT_TOKENS = 100_000_000  # first segment per source (later sized by measured rate)
 SEGMENT_HOURS = 4.0                 # target duration of later segments
 MIN_SEGMENT_TOKENS = 10_000_000
-MAX_SEGMENT_TOKENS = 1_500_000_000
+MAX_SEGMENT_TOKENS = 500_000_000    # per segment (1 GB of .bin) -- frequent save points
 STALL_TIMEOUT_MINUTES = 10          # terminate a tokenize subprocess after this silence
+DISK_RESERVE_BYTES = 1_500_000_000  # keep this much /kaggle/working space free, always
+INCLUDE_EN_IN_DATASET = False       # True = also convert en .npy shards into dataset .bin chunks (12.6 GB!)
 TOKENIZER_GATE_TOK_PER_HAN = 1.6    # measured GPT-2 = 2.523 (see README section 2)
 FORCE_GPT2 = True                   # True = proceed with GPT-2 despite the gate
 WIKI_DIR_OVERRIDE = ""              # e.g. "/kaggle/input/datasets/ffatty/plaintext-wikipedia-full-chinese"
@@ -74,6 +79,9 @@ CODE_FILE_MAP = {  # Lots of code (zavadskyy/lots-of-code) per-language .txt fil
 EN_SHARD_TOKENS = 25_000_000
 INPUT_ROOT = Path(os.environ.get("KAGGLE_INPUT_DIR", "/kaggle/input"))
 WORKING_ROOT = Path(os.environ.get("KAGGLE_WORKING_DIR", "/kaggle/working"))
+SCRATCH_ROOT = Path(os.environ.get("KAGGLE_SCRATCH_DIR", "/tmp"))  # not saved to output
+REPO_CLONE_DEST = SCRATCH_ROOT / "EEA-api"
+TOKENIZER_CACHE_DIR = SCRATCH_ROOT / "hf-cache"
 HAN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 
 # Force plain-HTTP HF downloads (Xet hangs behind Kaggle's proxy).
@@ -86,7 +94,7 @@ def log(*a):
     print("[prep-only]", *a, flush=True)
 
 
-# ---------------- repo bootstrap ----------------
+# ---------------- repo bootstrap (into /tmp scratch, keeps output clean) ----------------
 
 def _is_repo(p):
     p = Path(p)
@@ -94,30 +102,30 @@ def _is_repo(p):
 
 
 def ensure_repo():
-    clone_dest = WORKING_ROOT / "EEA-api"
+    legacy_clone = WORKING_ROOT / "EEA-api"
     candidates = []
     env_dir = os.environ.get("EEA_API_DIR")
     if env_dir:
         candidates.append(Path(env_dir))
-    candidates += [Path.cwd(), WORKING_ROOT, clone_dest]
+    candidates += [Path.cwd(), REPO_CLONE_DEST, legacy_clone]
     for c in candidates:
         if _is_repo(c):
-            if c == clone_dest:
+            if c in (REPO_CLONE_DEST, legacy_clone):
                 subprocess.run(["git", "-C", str(c), "pull", "--ff-only"], check=False,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             log(f"repo found at {c}")
             return c
-    WORKING_ROOT.mkdir(parents=True, exist_ok=True)
-    if clone_dest.exists() and any(clone_dest.iterdir()):
-        raise SystemExit(f"{clone_dest} exists but is not an EEA-api clone; remove it or set EEA_API_DIR")
-    log(f"cloning {REPO_URL} (branch {REPO_BRANCH}) -> {clone_dest} ...")
-    subprocess.run(["git", "clone", "--depth", "1", "--branch", REPO_BRANCH, REPO_URL, str(clone_dest)], check=True)
-    if not _is_repo(clone_dest):
-        raise SystemExit(f"clone finished but l_series/ not found in {clone_dest}")
-    return clone_dest
+    REPO_CLONE_DEST.parent.mkdir(parents=True, exist_ok=True)
+    if REPO_CLONE_DEST.exists() and any(REPO_CLONE_DEST.iterdir()):
+        raise SystemExit(f"{REPO_CLONE_DEST} exists but is not an EEA-api clone; remove it or set EEA_API_DIR")
+    log(f"cloning {REPO_URL} (branch {REPO_BRANCH}) -> {REPO_CLONE_DEST} ...")
+    subprocess.run(["git", "clone", "--depth", "1", "--branch", REPO_BRANCH, REPO_URL, str(REPO_CLONE_DEST)], check=True)
+    if not _is_repo(REPO_CLONE_DEST):
+        raise SystemExit(f"clone finished but l_series/ not found in {REPO_CLONE_DEST}")
+    return REPO_CLONE_DEST
 
 
-# ---------------- existing chunks ----------------
+# ---------------- existing chunks (deduped by segment dir name) ----------------
 
 def _under_any(path, dirs):
     for d in dirs:
@@ -130,7 +138,10 @@ def _under_any(path, dirs):
 
 
 def scan_chunks(roots):
-    chunks = []
+    """Find prepare_data output chunks under roots.  The same segment name
+    found under several roots (attached dataset + its copy in working) is
+    counted once -- the later root wins."""
+    best = {}
     for root in roots:
         root = Path(root)
         if not root.exists():
@@ -144,7 +155,8 @@ def scan_chunks(roots):
                 continue
             if not any(mf.parent.glob("*.bin")):
                 continue
-            chunks.append({"dir": mf.parent, "manifest": data})
+            best[mf.parent.name] = {"dir": mf.parent, "manifest": data}
+    chunks = list(best.values())
     chunks.sort(key=lambda c: (str(c["manifest"].get("finished_at", "")), str(c["dir"])))
     return chunks
 
@@ -195,6 +207,77 @@ def print_state(state):
         p = state["per_source"][k]
         log(f"  {k}: tokens={p['tokens']:,} docs_seen_total={p['docs_seen_total']:,} "
             f"segments={p['segments']} exhausted={p['exhausted']}")
+
+
+# ---------------- disk guard + copy-back of previous chunks ----------------
+
+def working_free_bytes():
+    WORKING_ROOT.mkdir(parents=True, exist_ok=True)
+    return shutil.disk_usage(WORKING_ROOT).free
+
+
+def cap_segment_by_disk(seg_tokens):
+    """Shrink a segment so its .bin output fits in free working space
+    (minus DISK_RESERVE_BYTES).  Returns 0 when not even a minimum segment fits."""
+    alloc_tokens = max(0, working_free_bytes() - DISK_RESERVE_BYTES) // 2
+    if seg_tokens <= alloc_tokens:
+        return seg_tokens
+    capped = (alloc_tokens // 10_000_000) * 10_000_000
+    return capped if capped >= MIN_SEGMENT_TOKENS else 0
+
+
+def _dir_size_bytes(path):
+    total = 0
+    for f in Path(path).rglob("*"):
+        if f.is_file():
+            try:
+                total += f.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def copy_back_previous_chunks(input_chunks):
+    """Copy previous-session chunk dirs from the attached dataset into
+    /kaggle/working, so the next Save Version snapshot contains old + new
+    chunks (Kaggle snapshots working only, attached inputs are not merged)."""
+    copied = []
+    copied_bytes = 0
+    for c in input_chunks:
+        dest = WORKING_ROOT / c["dir"].name
+        if dest.exists():
+            continue
+        size = _dir_size_bytes(c["dir"])
+        if copied_bytes + size > max(0, working_free_bytes() - DISK_RESERVE_BYTES):
+            raise SystemExit(
+                f"Previous dataset chunk {c['dir'].name} ({size / 1e9:.2f} GB) does not fit in "
+                f"/kaggle/working (free {working_free_bytes() / 1e9:.2f} GB, reserve "
+                f"{DISK_RESERVE_BYTES / 1e9:.1f} GB). One Kaggle output snapshot is capped at ~20 GB, "
+                f"so this dataset can no longer be extended in a single version -- save new "
+                f"segments as a separate dataset instead.")
+        log(f"copying previous chunk {c['dir'].name} ({size / 1e9:.2f} GB) into working ...")
+        shutil.copytree(c["dir"], dest)
+        copied.append(dest)
+        copied_bytes += size
+    if copied:
+        log(f"copied back {len(copied)} previous chunk(s), {copied_bytes / 1e9:.2f} GB total")
+    return copied
+
+
+def cleanup_working():
+    """Remove anything in /kaggle/working that is not an l-* chunk dir
+    (legacy repo clone / tokenizer cache from older runs), so the saved
+    dataset is clean.  New clones/caches live in /tmp and never land here."""
+    removed = []
+    for name in ("EEA-api", "hf-cache"):
+        p = WORKING_ROOT / name
+        if p.exists():
+            shutil.rmtree(p, ignore_errors=True)
+            removed.append(name)
+    for p in sorted(WORKING_ROOT.rglob("__pycache__"), key=lambda x: -len(str(x))):
+        shutil.rmtree(p, ignore_errors=True)
+    if removed:
+        log(f"cleaned working strays: {removed}")
 
 
 # ---------------- mounted-source discovery ----------------
@@ -367,13 +450,13 @@ def plan_next(state, segment_tokens, en_available=True, code_available=True):
     return code_job
 
 
-# ---------------- tokenizer (download once, locally cached) ----------------
+# ---------------- tokenizer (download once into /tmp cache) ----------------
 
 def resolve_tokenizer():
     try:
         from huggingface_hub import hf_hub_download
         p = hf_hub_download(repo_id="openai-community/gpt2", filename="tokenizer.json",
-                            local_dir=str(WORKING_ROOT / "hf-cache"))
+                            local_dir=str(TOKENIZER_CACHE_DIR))
         log(f"tokenizer cached at {p}")
         return str(p)
     except Exception as e:
@@ -477,9 +560,7 @@ def run_prepare_command(cmd, env, stall_seconds):
                     proc.kill()
                     proc.wait(timeout=15)
                 break
-            if proc.poll() is not None:
-                continue  # drain remaining queued lines
-            continue
+            continue  # poll again (also drains queue after process exit)
         if line is None:
             break
         sys.stdout.write(line)
@@ -500,7 +581,7 @@ def run_en_segment(repo, job, out_dir, en_dir, seg_tokens):
     already converted): TokenStream concatenates the mounted shards in
     order (the val shard is excluded by name) and we copy out the next
     slice.  Deterministic, so rewriting an interrupted segment is safe.
-    """
+    Only runs when INCLUDE_EN_IN_DATASET=True."""
     sys.path.insert(0, str(repo / "l_series"))
     from data import TokenStream
 
@@ -545,9 +626,14 @@ def run_en_segment(repo, job, out_dir, en_dir, seg_tokens):
 
 
 def main():
-    log(f"input={INPUT_ROOT} working={WORKING_ROOT}")
+    log(f"input={INPUT_ROOT} working={WORKING_ROOT} scratch={SCRATCH_ROOT}")
     repo = ensure_repo()
 
+    chunks = scan_chunks([INPUT_ROOT, WORKING_ROOT])
+    chunk_dirs = [c["dir"] for c in chunks]
+    # Copy previous-session chunks into working so the next saved dataset
+    # version accumulates instead of replacing (Kaggle snapshots working only).
+    copy_back_previous_chunks(scan_chunks([INPUT_ROOT]))
     chunks = scan_chunks([INPUT_ROOT, WORKING_ROOT])
     chunk_dirs = [c["dir"] for c in chunks]
     code_dir = discover_code_dir(INPUT_ROOT, chunk_dirs)
@@ -556,6 +642,7 @@ def main():
     log(f"wiki source dir: {wiki_dir}")
     log(f"en source dir: {en_dir}")
     log(f"code source dir: {code_dir}")
+    log(f"working free space: {working_free_bytes() / 1e9:.2f} GB (reserve {DISK_RESERVE_BYTES / 1e9:.1f} GB)")
     state = summarize_chunks(chunks)
     print_state(state)
 
@@ -569,11 +656,15 @@ def main():
                              "(see tree above). Attach the Plaintext Wikipedia (Chinese) dataset, "
                              "or set WIKI_DIR_OVERRIDE.")
         tokenizer_gate(repo, wiki_dir, tokenizer_arg)
-    if en_dir is None and state["en_tokens"] < EN_TARGET_TOKENS:
+    en_generation = en_dir is not None and INCLUDE_EN_IN_DATASET
+    if INCLUDE_EN_IN_DATASET and en_dir is None and state["en_tokens"] < EN_TARGET_TOKENS:
         log("WARNING: no English FineWeb-Edu shards mounted; this run will generate zh+code only. "
             "Attach dataset namanchanana/fineweb to include en.")
+    if en_dir is not None and not INCLUDE_EN_IN_DATASET:
+        log("en conversion into the dataset is OFF (INCLUDE_EN_IN_DATASET=False): training will read "
+            "the mounted FineWeb-Edu .npy shards directly, saving 12.6 GB of working quota.")
     if code_dir is None and state["code_tokens"] < CODE_TARGET_TOKENS:
-        log("WARNING: no Lots of code dataset mounted; this run will generate zh+en only. "
+        log("WARNING: no Lots of code dataset mounted; this run will generate zh only. "
             "Attach dataset zavadskyy/lots-of-code to include code.")
 
     rates = {}
@@ -591,7 +682,7 @@ def main():
         if elapsed >= budget_sec:
             log(f"session budget {SESSION_BUDGET_MINUTES} min reached; stopping before a new segment")
             break
-        job = plan_next(state, FIRST_SEGMENT_TOKENS, en_available=en_dir is not None,
+        job = plan_next(state, FIRST_SEGMENT_TOKENS, en_available=en_generation,
                         code_available=code_dir is not None)
         if job is None:
             log("all reachable stream targets are satisfied (or sources exhausted); dataset generation done")
@@ -607,6 +698,12 @@ def main():
                     break
         seg_tokens = max(MIN_SEGMENT_TOKENS, int(seg_tokens))
         seg_tokens = min(seg_tokens, job["segment_cap_tokens"]) if job["segment_cap_tokens"] >= MIN_SEGMENT_TOKENS else job["segment_cap_tokens"]
+        seg_tokens = cap_segment_by_disk(seg_tokens)
+        if seg_tokens <= 0:
+            log(f"working disk nearly full (free {working_free_bytes() / 1e9:.2f} GB, reserve "
+                f"{DISK_RESERVE_BYTES / 1e9:.1f} GB); stopping before a new segment. "
+                f"Save Version NOW, then in the next session attach the dataset and rerun this cell.")
+            break
         out_dir = next_segment_dir(job["prefix"], state["per_source"].get(job["source_key"], {}).get("segments", 0))
         log(f"segment job={job['source_key']} tokens={seg_tokens:,} -> {out_dir}")
         t0 = time.monotonic()
@@ -622,10 +719,12 @@ def main():
             except KeyboardInterrupt:
                 log("interrupted during segment; its progress.json is in the output dir. "
                     "Re-run this same cell to resume, or Save Version now.")
+                cleanup_working()
                 return
         dur = max(1e-9, time.monotonic() - t0)
         mf = out_dir / "manifest.json"
         if rc != 0 or not mf.exists():
+            cleanup_working()
             if rc == 124:
                 log("ERROR: segment stalled (no output) and was terminated. Save Version NOW to keep "
                     "its progress.json/shards, then rerun this same cell to resume the segment.")
@@ -638,11 +737,15 @@ def main():
         if this_run > 0:
             rates[job["source_key"]] = this_run / dur
         log(f"segment done: tokens_this_run={this_run:,} docs_seen_total={m.get('docs_seen_total')} "
-            f"stop={m.get('stop_reason')} rate={this_run / dur:,.0f} tok/s")
+            f"stop={m.get('stop_reason')} rate={this_run / dur:,.0f} tok/s "
+            f"working_free={working_free_bytes() / 1e9:.2f}GB")
         log(">>> If you stop here: Save Version NOW (first time create private dataset "
             "'l-series-data-v1'), then attach it next session and run this same code again.")
+    cleanup_working()
     log("final cumulative state:")
     print_state(summarize_chunks(scan_chunks([INPUT_ROOT, WORKING_ROOT])))
+    log("working top-level (saved dataset will contain only these chunk dirs): "
+        + ", ".join(sorted(p.name for p in WORKING_ROOT.iterdir())))
     log("SAVE VERSION now (create/update dataset 'l-series-data-v1') before ending the session.")
 
 

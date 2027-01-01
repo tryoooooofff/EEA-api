@@ -79,6 +79,8 @@ python l_series/prepare_data.py \
 #    分词 11.7B token（zh 余量 + code）在 4 CPU 上必然是跨多个会话的活，
 #    每段结束用 Save Version 把工作区输出存成新版数据集，下一会话挂载回来用 --init-from-dir 续写；
 #    manifest 里的 docs_seen_total 即同源下一段的 --skip-docs（仅同 --out-dir 原地续跑时才由 progress.json 自动带上）。
+#    注意：working 上限约 20GB（18B token≈36GB 装不进一个版本）：每段 ≤500M token（1GB）并盯紧剩余空间；
+#    Save 新版只含 working 当时的内容，旧版分片须先拷回 working 或改存新数据集；手工命令注意别把仓库克隆进 working。
 python l_series/prepare_data.py \
   --out-dir /kaggle/working/l-zh-opencsg-1 --stream zh \
   --source-type hf --source-repo opencsg/chinese-fineweb-edu \
@@ -166,7 +168,7 @@ torchrun --standalone --nproc_per_node=2 l_series/train.py \
 | `train.py` | DDP 训练：定时日志、定时原子保存 `.pt`、精确续训、信号优雅退出 |
 | `launch_train.sh` | Kaggle 双卡启动模板（改 4 个路径即可，默认带 NCCL_P2P_DISABLE 保险） |
 | `kaggle_all_in_one.py` | 整段替换 Kaggle 默认 Cell 的一键脚本：自动发现挂载与已有 chunk（读 manifest 续跑）、测词表门槛、按 segment 循环备料（`MODE="prep"`），或一键组装命令启动 bench/formal/resume 训练腿（GPU 会话改 `MODE`） |
-| `kaggle_prep_only.py` | 只生成完整数据集（zh+en+code）的整段 Cell：无训练代码；维基/OpenCSG/Lots of code 分词写 chunk + 英文 `.npy` shards 转 `.bin` chunk（目标 en 6.3B），`FORCE_GPT2` 默认开（打印实测 tok/han）；强制 `HF_HUB_DISABLE_XET=1`（Kaggle 代理下 Xet 易卡死）+ 分词子进程停滞看门狗（默认 10 分钟无输出终止该段，Save Version 后重跑靠 progress.json 续段）；Save Version 得到 `l-series-data-v1`，下一会话挂上它跑同一段代码自动续段 |
+| `kaggle_prep_only.py` | 只生成数据集（zh+code，英文默认不转存）的整段 Cell：无训练代码；维基/OpenCSG/Lots of code 分词写 chunk（目标 zh 9.9B + code 1.8B），`INCLUDE_EN_IN_DATASET` 默认关——训练直接读挂载的 FineWeb `.npy`，设 `True` 才把英文转 `.bin` 进数据集（6.3B≈12.6GB）；`FORCE_GPT2` 默认开（打印实测 tok/han）；仓库克隆与词表缓存放 `/tmp`、启动清 `working` 残留、`working` 只剩 `l-*` chunk（Save 出的数据集干净不含仓库）、上一会话分片自动拷回 `working` 累积新版（工作区上限约 20GB，拷不下时停下提示另建数据集）；强制 `HF_HUB_DISABLE_XET=1`（Kaggle 代理下 Xet 易卡死）+ 分词子进程停滞看门狗（默认 10 分钟无输出终止该段）+ 磁盘护栏（每段前按剩余空间缩段、留 1.5GB 边际，写满前停并提示 Save Version）；Save Version 得到 `l-series-data-v1`，下一会话挂上它跑同一段代码自动续段 |
 | `measure_tokenizer.py` | 在真实样本上对比 GPT-2 与 SPM 的 tok/字、bytes/tok（词表决策门用） |
 | `test_smoke.py` | 冒烟测试：数据配比/分片跨界/多卡不重不漏、模型参数量/反向/检查点重算/滑动窗口局部性/生成 |
 | `requirements.txt` | 训练侧依赖（Kaggle 已预装，裸机才需装） |

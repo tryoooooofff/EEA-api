@@ -99,12 +99,12 @@ def ensure_repo():
             candidates += [sp.parent, sp.parent.parent, sp.parent / "EEA-api"]
         except Exception:
             pass
-    candidates += [Path.cwd(), WORKING_ROOT, WORKING_ROOT / "EEA-api"]
+    candidates += [Path.cwd(), Path("/tmp") / "EEA-api", WORKING_ROOT / "EEA-api", WORKING_ROOT]
     for c in candidates:
         if _is_repo(c):
             log(f"repo found at {c}")
             return c
-    dest = WORKING_ROOT / "EEA-api"
+    dest = Path("/tmp") / "EEA-api"  # scratch: keeps /kaggle/working (and saved outputs) clean
     WORKING_ROOT.mkdir(parents=True, exist_ok=True)
     if dest.exists() and any(dest.iterdir()):
         raise SystemExit(f"{dest} exists but is not an EEA-api clone; remove it or set EEA_API_DIR")
