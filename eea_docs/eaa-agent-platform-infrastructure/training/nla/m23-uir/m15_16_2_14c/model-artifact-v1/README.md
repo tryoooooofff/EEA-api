@@ -1,0 +1,5 @@
+# NLA 20M language student, CPU-adapted step 100
+
+This is a versioned copy of the 20,108,160-parameter language Student selected after the prior CPU pilot, learning rate `5e-5`, step `100`. It is not the separate arithmetic Student. Exact file size: 80,449,902 bytes; SHA-256 is in `SHA256SUMS`. The pre-adaptation Student remains separately preserved in `tryoooooofff/EEA-sources`; this file does not replace its bytes.
+
+The owner explicitly requested that this checkpoint be placed directly in their GitHub repository after release-asset upload and the separate source-repository push failed. This directory is a versioned Git artifact on branch `arena/eb2fd297-eea`; it includes no sealed evaluation questions or answers. Model architecture and tokenizer are in `m15_16_2_12/`. To recover, retrieve this Git branch and verify `sha256sum -c SHA256SUMS` in this directory, then load with the frozen model implementation and checkpoint `model_config`. See the 14B/14C reports for evaluation limitations, checkpoint identity, and recovery scripts.

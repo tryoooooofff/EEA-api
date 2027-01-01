@@ -1,0 +1,21 @@
+# Data quality report
+
+## Included pilot (not SFT-ready)
+
+52 previously created, individually agent-reviewed records are carried forward without modification: 40 agent-authored (1,378 tokens), 12 GSM8K human-authored source questions (836 tokens, previously used training examples). EN input 32 / 1,548 tokens; ZH input 20 / 666 tokens; 2,214 total frozen SentencePiece tokens. This is an **agent-reviewed pilot acceptance**, not independent human approval or the >=2,000 verified natural instruction target. Agent-authored bilingual parallels are not independent human conversations. The 12 GSM8K answers were manually re-expressed and checked using SymPy. Formal schema and prompt-loss, response+EOS and padding masks passed for all 52. `legacy_audit.json` lists token counts for every category.
+
+## New source queue — all quarantined
+
+4,400 source-linked full-context QA records: 2,200 traditional Chinese DRCD / 863,167 context+question+answer tokens and 2,200 English SQuAD / 469,518 such tokens. These are **not accepted examples** and their counts/tokens are excluded from training totals. Both are narrow extractive Wikipedia QA, not natural conversations; most are unsuitable substitutes for the requested varied assistant mix. One question per paragraph and up to eight per article, selected deterministically. Full source paragraphs prevent truncation but can exceed a 256-token future SFT budget; no unreviewed truncation is performed. Source text may be outdated, biased, incorrect or sensitive.
+
+Automated extraction validated offsets, unique answer occurrence, Unicode/length and schema for all 4,400; a second separately implemented script rechecked these and exhaustive indexed exact/5-gram question pairs at >=0.8, with zero within-queue events. Against 17 accessible historical prepared/exposed JSONL sources it found no historical-evaluation lexical events and 110 candidate rows matching prior prepared training. All 2,200 SQuAD items are from the previously used SQuAD training **source**, regardless of whether a prepared-row match was detected. Article/rights, cross-language semantic duplication, safety and question/answer meaning remain open. Missing inaccessible pretraining data prevents a complete contamination claim.
+
+An agent inspected 20 queue examples (10 per language), finding stale content, sensitive passages, answer verbosity and a question not actually supported by its context. `AGENT_SAMPLE_REVIEW.md` records examples. This is not an independent human review nor a prevalence estimate. A 300-item stratified `human_review_package.jsonl` and rubric are supplied; zero have been reviewed by an independent human.
+
+## Existing material
+
+All 23,016 legacy synthetic records have per-record inherited dispositions independently cross-checked against source IDs: 40 agent-reviewed individual samples `ACCEPT` for *consideration only*, 56 malformed `boxs` `REJECT`, 22,920 quarantined. None entered the 52-row corpus. Previous windowed near-duplicate scan found at least 19,132 near pairs involving 6,170 records; not exhaustive. All 705 translated examples remain quarantined. `legacy_dispositions.jsonl.gz` contains every disposition and no repairs. Seven other accessible historical files contribute 139,177 row occurrences, all quarantined, not distinct examples; two obsolete files have identical SHA. Three lack an earlier expected hash and are not represented as historically verified. Their content and broader factual correctness are not exhaustively reviewed. See `other_pool_audit.json`.
+
+The previously rejected biased English Dolly mirror stays excluded; unverified BiToD/KdConv and non-cleared source material are not accepted. Source register, original URLs, current data notice, hash-pinned versions and attribution restrictions are separate; a repository code license alone does not license all underlying data.
+
+A further lexical triage of all 4,400 rows flags 425 with at least one possible concern: 296 time-sensitive wording, 46 potentially sensitive passages, 82 potentially verbose answers and 6 question-heavy contexts (overlapping flags). This is a low-recall review aid, not a prevalence estimate or a safety/factual/bias pass; unflagged records remain quarantined. See `review_queue_risk_summary.json` and per-ID `review_queue_risk_flags.jsonl`.

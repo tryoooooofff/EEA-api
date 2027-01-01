@@ -1,0 +1,19 @@
+# Benchmark reconstruction — provisional, not an independent blind benchmark
+
+| Split | General | Math | EN / ZH | Origin |
+|---|---:|---:|---|---|
+| Dev | 16 | 16 | 16 / 16 overall | Agent hand-authored, open; 4 math each in basic/numeric/semantic/structural *proposed* labels |
+| Restricted candidate | 16 | 16 | 16 / 16 overall, but **all general ZH and all math EN** | Separate human-authored public DRCD test and GSM8K test sources, selected by a separately implemented script |
+| Requested per split | 120 | 120 | bilingual per domain | 208 items short per split |
+
+The candidate source authors differ from the dev author, but the same agent implemented selection and verification; **no independent human reviewer** and no independent process custodian. Both source test corpora are public and may have been included in pretraining, so encrypted packaging does not make the material a previously secret blind test. DRCD selected documents exclude all titles in DRCD train (test/train share 286 titles; only unseen titles selected). GSM8K is an established public test set. No sealed model inference, tuning or checkpoint selection occurred.
+
+Candidate was generated once after fixture tests; all 16 Chinese spans match exact offsets and 59 individual source calculations across 16 English math solutions were independently recomputed with SymPy; this is not a semantic verification of the original questions or source reasoning. A private SHA-256 manifest is encrypted with the candidate and also stored in restricted local storage. The source author's problem-family, numerical-range, expression-composition and dependency-graph labels are absent or provisional: a separate reviewer must annotate them, check question-solution alignment and rebuild genuinely independent families. The current set lacks EN general and ZH math, numerical/semantic/structural OOD assignments and cross-language source diversity. Two dev expression AST shapes overlap solution-step ASTs in the restricted candidate; full dependency graphs were not established, so **structural independence fails/not proven**.
+
+Open dev source language/math formulas were manually authored and 16 formula answers checked by SymPy. The candidate had already been generated and aggregate contamination checked when two unrelated dev typos were corrected before dev evaluation; those edits were not based on sealed items or model scores, but this chronology is a further process limitation and no claim of a pristine independent blind workflow is made. The dev was re-audited after correction.
+
+Exposed material includes M15.16.2.15 sets, previous 80-question retention test, Heldout140 and M15.16.2.16 dev and sealed. Both v17 splits were checked against 21 accessible historical JSONL/source files, 274,359 extracted question strings, using exact and normalized character-5-gram Jaccard >=0.8: zero matched events and zero within-split near pairs. A separate check found zero dev/restricted exact/near pairs and zero accepted-pilot/quarantine-queue matches with either split. These checks do not cover complete source contexts, semantic/cross-language paraphrases, all historical corpora, nor unavailable 1.054B pretraining shards. No claim of zero total leakage.
+
+General exact-reference match is a lower bound, not a semantic accuracy judgment. Math uses strict final numeric parsing, not a solver or repair. Results are dev-only and exploratory; samples and grouping are too small to establish broad ability.
+
+Because its items come from public datasets, publishing the deterministic selection code would reveal which questions and answers are restricted. The actual creator was therefore separately AES-GCM encrypted in private storage; the public helper exposes only generic arithmetic parsers and format constants. The candidate itself is unchanged. This mitigates selection disclosure but cannot remove public-source or pretraining exposure.

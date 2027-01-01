@@ -1,0 +1,10 @@
+# NLA M15.16.2.3 Progress Log
+
+| Phase | Deliverable / Script | Status | Runtime / Resource Summary | Outcome |
+| :--- | :--- | :---: | :--- | :--- |
+| Phase 1 | `m15_16_2_3_phase1_audit.py`, `phase1_audit.json`, `M15_16_2_3_ARCHITECTURE_DESIGN.md` | Done | `2.7s`, CPU-only (`CUDA_VISIBLE_DEVICES=""`) | Verified 9 frozen assets & SHA-256s; critiqued M15.16.2.3 proposal (adopt/revise/reject); isolated M15.16.2.2 passive reversal collapse (`cos_acc=0.0` / `rev_acc=0.26-0.38`). |
+| Phase 2 | `m15_16_2_3_build_dataset.py`, `m15_16_2_3_leakage_audit.json`, `M15_16_2_3_DATA_CARD.md` | Done | `1.8s`, CPU-only | Built zero-leakage splits (`Train=480`, `Dev=120`, `Sealed=200`, `Blind OOD=160`), 14 constructions, unseen Blind verb lemmas, `240/240 (100%)` validation pass, private label separation. |
+| Phase 3 | `m15_16_2_3_arch.py`, `m15_16_2_3_train_eval.py`, `phase3_dev_experiments.json` | Done | ~`30 min` across 3×6 matrix + 4 ablations + 3 seeds (`<=1.9M` params) | `R1_role_grounding` on `frozen_s2_12m` won Dev (`frame_em=0.3083`, `core_f1=0.8446`, `st_f1=0.9296`, `rev_acc=0.8810`, `auc=0.8562`); proved `rel_pos (+19.2 pp)`, direct `v (+15.0 pp)`, and `L_rel (+27.0 pp AUC)`. |
+| Phase 4 | `m15_16_2_3_phase4_diag.py`, `phase4_dev_failure_diagnosis.json`, `M15_16_2_3_FAILURE_ANALYSIS.md` | Done | `5.8s` + `156s` (`R2` diag) | Localized `60/120` errors to `BOUNDARY_CLIP_RIGHT_ENTITY` (shared-affix BPE clipping despite `0.75` attention) and `15/120` to `TRUE_ROLE_SWAP` (recipient/`从...收到`). |
+| Phase 5 | `m15_16_2_3_downstream_probe.py`, `phase5_downstream_probe.json` | Done | `25.9s`, `1.14 GB` max RSS | 36-step `M15.16.2 Dev60` probe (`Held-out140` untouched): `R1` lifted `EM 0.10->0.15` (`+5.0 pp`) & `goal_op_acc 0.2088->0.2527` (`+4.4 pp`). |
+| Phase 6 | `m15_16_2_3_sealed_eval.py`, `phase6_sealed_and_blind_results.json`, `M15_16_2_3_{EVALUATION,FINAL}_REPORT.md`, `M15_16_2_4_CPU_RESEARCH_PROPOSAL.md`, Release + Recovery | In Progress | `21.9s` single-pass sealed/blind eval | One-time Sealed (`200`) & Blind (`160`) complete; preparing release `NLA-M15.16.2.3-RoleGrounding-v1.0` & clean-dir recovery check. |

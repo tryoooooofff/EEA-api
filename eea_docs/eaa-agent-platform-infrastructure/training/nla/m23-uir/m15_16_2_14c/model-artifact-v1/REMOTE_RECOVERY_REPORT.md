@@ -1,0 +1,7 @@
+# Remote Git checkpoint recovery
+
+The owner requested storing the latest 20M language Student directly in their GitHub repository. The versioned, unmodified checkpoint was pushed to `tryoooooofff/EEA`, branch `arena/eb2fd297-eea`, commit `82d34b41503079233ef024fbbe2917c535ca8887`, at the path in this directory. GitHub accepted the push but warned that the 76.72 MiB file exceeds its recommended 50 MiB threshold. This is a Git repository artifact, not a GitHub Release asset. The earlier 14C report describes the state before this successful push; it is retained unchanged.
+
+A new empty local Git repository fetched the remote branch with `--depth=1 --filter=blob:none`; `git show` retrieved the checkpoint blob from `FETCH_HEAD`. The fetched commit was the exact commit above. The downloaded checkpoint was 80,449,902 bytes, SHA-256 `73548961dddf55e219d2967083197bfd6b9cab48a532220cd0f61b515fb5fd3b`. CPU strict load from the downloaded file succeeded, with 20,108,160 unique parameters, step 100, arm `ce_lr_5e-5`; a two-token forward smoke test was finite. The pre-adaptation checkpoint remained distinct and unchanged, SHA-256 `8b0f2938b9217ba06ac9eff0db7d98700a7e028ef2e3cc262592419e84b658c8`.
+
+No historical checkpoint or release was removed or overwritten: the request referred to an unidentified old “25M” model, so the exact file was not assumed. Sealed evaluation content was not committed; its separate verified private remote backup remains unresolved. No training or benchmark evaluation was run.

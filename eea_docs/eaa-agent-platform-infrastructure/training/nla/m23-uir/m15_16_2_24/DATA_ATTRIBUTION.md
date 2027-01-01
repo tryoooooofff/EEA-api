@@ -1,0 +1,5 @@
+# Provenance
+
+`author_pairs*.json` and parameterized examples are agent-authored, not actual human-human conversations; 99 reviewed bilingual pairs count as 198 rows but not 198 independent observations. One pair is quarantined (context assumption). `train_final.jsonl` includes 24 previously trained Taskmaster extracts with original provenance; Taskmaster-1 two-person WOz and Taskmaster-2 are Google LLC and authors, CC BY 4.0, see `../m15_16_2_21/DATA_ATTRIBUTION.md`. Dataset extracts were paired, selected and truncated; they are simulated settings, not verified transactions.
+
+`public_eval.jsonl` is a modified extraction of first user/system turns from [Schema-Guided Dialogue](https://github.com/google-research-datasets/dstc8-schema-guided-dialogue/tree/e852981ae34990f4358979625854259302feaa78), Google LLC, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Upstream source hashes, IDs and selection criteria are in `public_eval_manifest.json` and `prepare_eval.py`. These public simulator/crowdworker dialogues are not secret or independent human review.
