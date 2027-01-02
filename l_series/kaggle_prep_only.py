@@ -54,10 +54,11 @@ STALL_TIMEOUT_MINUTES = 10          # terminate a tokenize subprocess after this
 DISK_RESERVE_BYTES = 1_500_000_000  # keep this much /kaggle/working space free, always
 WORKING_QUOTA_BYTES = 19_000_000_000  # assumed Kaggle working cap (~20 GB); used-bytes guard uses this too
 COPY_BACK_HEADROOM_BYTES = 4_000_000_000  # generation room kept free when copying previous chunks back
-SCRIPT_VERSION = "2027-01-01-r5"    # printed at startup so logs prove which version ran
+SCRIPT_VERSION = "2027-01-01-r6"    # printed at startup so logs prove which version ran
 INCLUDE_EN_IN_DATASET = False       # True = also convert en .npy shards into dataset .bin chunks (12.6 GB!)
 TOKENIZER_GATE_TOK_PER_HAN = 1.6    # measured GPT-2 = 2.523 (see README section 2)
 FORCE_GPT2 = True                   # True = proceed with GPT-2 despite the gate
+EXPECTED_MIN_ZH_TOKENS = 9_708_752_526  # fail fast if scanned zh is below this (main body not attached); set 0 ONLY to intentionally regenerate zh from scratch
 WIKI_DIR_OVERRIDE = ""              # e.g. "/kaggle/input/datasets/ffatty/plaintext-wikipedia-full-chinese"
 EN_DIR_OVERRIDE = ""                # e.g. "/kaggle/input/datasets/namanchanana/fineweb"
 CODE_DIR_OVERRIDE = ""              # e.g. "/kaggle/input/datasets/zavadskyy/lots-of-code"
@@ -232,6 +233,21 @@ def print_state(state):
         p = state["per_source"][k]
         log(f"  {k}: tokens={p['tokens']:,} docs_seen_total={p['docs_seen_total']:,} "
             f"segments={p['segments']} exhausted={p['exhausted']}")
+
+
+def check_expected_zh(state):
+    """Fail fast when the zh main body is not attached/scanned.
+
+    A previous 12h run silently regenerated zh_wiki from scratch (line-mode
+    inferior duplicate) because the main-body notebook output was not among
+    the scanned inputs in that session.  When EXPECTED_MIN_ZH_TOKENS > 0,
+    refuse to generate anything until the scanned zh total reaches it."""
+    if EXPECTED_MIN_ZH_TOKENS > 0 and state["zh_tokens"] < EXPECTED_MIN_ZH_TOKENS:
+        raise SystemExit(
+            f"zh main body not found: scanned zh={state['zh_tokens']:,} < expected "
+            f"{EXPECTED_MIN_ZH_TOKENS:,}. Attach the pre-training-meterial-generation notebook "
+            f"output (and the zh-tail dataset) under Input, or set EXPECTED_MIN_ZH_TOKENS=0 "
+            f"only if you intentionally want to regenerate zh from scratch.")
 
 
 # ---------------- disk guard + copy-back of previous chunks ----------------
@@ -754,6 +770,7 @@ def main():
         f"(quota {WORKING_QUOTA_BYTES / 1e9:.0f} GB, reserve {DISK_RESERVE_BYTES / 1e9:.1f} GB)")
     state = summarize_chunks(chunks)
     print_state(state)
+    check_expected_zh(state)
 
     tokenizer_arg = resolve_tokenizer()
 
