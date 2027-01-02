@@ -1,0 +1,28 @@
+{
+  "kind": "l_series_v1_mix_template",
+  "note": "Copy to mix.json and fill actual_tokens from each chunk's manifest.json after preparation. English tokens are used directly from the pre-tokenized Kaggle shards (no re-tokenization); zh/code tokens are what prepare_data.py actually wrote.",
+  "target_total_tokens": 18000000000,
+  "streams": {
+    "zh": {
+      "target_tokens": 9900000000,
+      "target_fraction": 0.55,
+      "dirs": ["/kaggle/input/<your-dataset>/l-zh-wiki", "/kaggle/input/<your-dataset>/l-zh-opencsg-1"],
+      "sources": ["plaintext-wikipedia-chinese (local mount)", "opencsg/chinese-fineweb-edu (HF streaming)"],
+      "actual_tokens": null
+    },
+    "en": {
+      "target_tokens": 6300000000,
+      "target_fraction": 0.35,
+      "dirs": ["/kaggle/input/<fineweb-edu-9.95b-shards-dataset>"],
+      "sources": ["FineWeb-Edu 9.95B GPT-2 token shards (Kaggle mount, pre-tokenized, first 6.3B tokens used)"],
+      "actual_tokens": null
+    },
+    "code": {
+      "target_tokens": 1800000000,
+      "target_fraction": 0.1,
+      "dirs": ["/kaggle/input/<your-dataset>/l-code-stackedu-python"],
+      "sources": ["HuggingFaceTB/stack-edu (HF streaming, per-language configs)"],
+      "actual_tokens": null
+    }
+  }
+}
