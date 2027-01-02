@@ -44,6 +44,7 @@ import shutil
 import signal
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -157,17 +158,88 @@ def lr_at_step(step_zero_based, args, total_steps):
     return args.lr
 
 
+def _no_autocast():
+    try:
+        return torch.amp.autocast("cuda", enabled=False)
+    except Exception:
+        return contextlib.nullcontext()
+
+
+class _ChunkedLMHeadCE(torch.autograd.Function):
+    """Tied-embedding LM head + chunked cross-entropy with a manual backward.
+
+    Why: the naive chunked version keeps every chunk's FP32 logits
+    (chunk_tokens x 50257 x 4 B) alive until backward (~1.65 GB for 8192
+    tokens), and the 50257-wide GEMM is not 8/64-aligned so cuBLAS drops off
+    the T4 HMMA Tensor Core path.  Here the vocab weight is zero-padded to a
+    multiple of 64 for the GEMM only (logits sliced back to V before the
+    softmax), each chunk's dlogits = probs - one_hot is formed in place and
+    both d_hidden and d_weight are accumulated immediately -- only the two
+    gradient buffers survive between forward and backward.  Numerically equal
+    to F.cross_entropy on the fp32 logits (targets are plain ids, no -100).
+    """
+
+    @staticmethod
+    def forward(ctx, hidden, emb_weight, targets, chunk_tokens):
+        orig_shape = hidden.shape
+        d = orig_shape[-1]
+        v = emb_weight.shape[0]
+        h = hidden.reshape(-1, d)
+        t = targets.reshape(-1)
+        n = t.numel()
+        pad_v = (64 - (v % 64)) % 64
+        compute_dtype = h.dtype
+        grad_scale = 4.0 if compute_dtype == torch.float16 else 1.0
+        with torch.no_grad(), _no_autocast():
+            w = emb_weight.to(compute_dtype)
+            w_pad = F.pad(w, (0, 0, 0, pad_v)) if pad_v else w
+            d_h = torch.empty_like(h)
+            d_w = torch.zeros(emb_weight.shape, dtype=torch.float32, device=emb_weight.device)
+            loss_sum = torch.zeros((), device=h.device, dtype=torch.float32)
+            rows = torch.arange(chunk_tokens, device=h.device)
+            for s in range(0, n, chunk_tokens):
+                e = min(s + chunk_tokens, n)
+                c = e - s
+                h_c = h[s:e]
+                t_c = t[s:e]
+                logits = F.linear(h_c, w_pad)[:, :v].float()
+                log_probs = F.log_softmax(logits, dim=-1)
+                loss_sum += F.nll_loss(log_probs, t_c, reduction="sum")
+                probs = log_probs.exp_()          # in place: dlogits = probs - one_hot
+                probs[rows[:c], t_c] -= 1.0
+                if grad_scale != 1.0:
+                    probs.mul_(grad_scale)
+                if pad_v:
+                    d_logits = torch.zeros((c, v + pad_v), device=h.device, dtype=compute_dtype)
+                    d_logits[:, :v] = probs.to(compute_dtype)
+                else:
+                    d_logits = probs.to(compute_dtype)
+                d_h[s:e] = torch.matmul(d_logits, w_pad)
+                d_w.add_(torch.matmul(d_logits.t(), h_c)[:v].float())
+        ctx.save_for_backward(d_h.view(orig_shape), d_w)
+        ctx.inv_scale = 1.0 / (n * grad_scale)
+        ctx.w_dtype = emb_weight.dtype
+        return loss_sum / n
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        d_h, d_w = ctx.saved_tensors
+        factor = grad_output.to(torch.float32) * ctx.inv_scale
+        return d_h.mul(factor.to(d_h.dtype)), d_w.mul(factor).to(ctx.w_dtype), None, None
+
+
 def chunked_cross_entropy(hidden, emb_weight, targets, chunk_tokens):
-    d = hidden.shape[-1]
-    h = hidden.reshape(-1, d)
-    t = targets.reshape(-1)
-    total = None
-    for s in range(0, t.numel(), chunk_tokens):
-        logits = F.linear(h[s:s + chunk_tokens], emb_weight)
-        # float32 CE over fp16 logits: stable log-softmax under AMP.
-        part = F.cross_entropy(logits.float(), t[s:s + chunk_tokens], reduction="sum")
-        total = part if total is None else total + part
-    return total / t.numel()
+    return _ChunkedLMHeadCE.apply(hidden, emb_weight, targets, int(chunk_tokens))
+
+
+def _fetch_micro_u16(loader, step, micro_idx, rank, world_size, micro_batch, grad_accum):
+    """Load one micro-batch of sequences as a CPU uint16 tensor [micro, seq+1]
+    (zero Python int boxing; run on a worker thread to overlap with the GPU)."""
+    _srcs, rows = loader.get_batch(step, micro_idx, rank, world_size, micro_batch, grad_accum)
+    buf = bytearray()
+    for r in rows:
+        buf.extend(r.tobytes() if hasattr(r, "tobytes") else r)
+    return torch.frombuffer(buf, dtype=torch.uint16).view(len(rows), -1)
 
 
 def sdpa_backend_context(name):
@@ -190,6 +262,17 @@ def sdpa_backend_context(name):
     except Exception as e:
         print(f"[warn] --sdpa-backend {name} unavailable ({e!r}); falling back to auto dispatch", flush=True)
         return contextlib.nullcontext()
+
+
+def bf16_hw_supported():
+    """True only when bf16 has real hardware support (Ampere+).  Newer
+    PyTorch defaults torch.cuda.is_bf16_supported() to including_emulation=True,
+    which reports True on T4 -- and emulated bf16 there is ~10x slower than
+    fp16 tensor cores."""
+    try:
+        return bool(torch.cuda.is_bf16_supported(including_emulation=False))
+    except TypeError:
+        return bool(torch.cuda.is_bf16_supported())
 
 
 def main():
@@ -282,7 +365,7 @@ def main():
         amp_dtype = torch.bfloat16
     elif args.amp_dtype == "fp16":
         amp_dtype = torch.float16
-    elif torch.cuda.is_bf16_supported():
+    elif bf16_hw_supported():
         amp_dtype = torch.bfloat16
     else:
         amp_dtype = torch.float16  # T4: no bf16 tensor path, use fp16 + scaler
@@ -362,7 +445,8 @@ def main():
     train_model = model
     if distributed:
         train_model = DDP(model, device_ids=[local_rank] if use_cuda else None,
-                          output_device=local_rank if use_cuda else None)
+                          output_device=local_rank if use_cuda else None,
+                          gradient_as_bucket_view=True)  # grad views into buckets: saves ~0.8 GB + a full copy
 
     if pending_rng is not None:
         try:
@@ -491,6 +575,7 @@ def main():
 
     _sdpa_cm = sdpa_backend_context(args.sdpa_backend)
     _sdpa_cm.__enter__()
+    io_pool = ThreadPoolExecutor(max_workers=1)  # prefetch the next micro-batch off the main thread
     try:
         while True:
             if STOP_REQUESTED:
@@ -510,13 +595,17 @@ def main():
 
             step_t0 = time.time()
             optimizer.zero_grad(set_to_none=True)
-            step_loss_sum = 0.0
+            step_loss_sum = torch.zeros((), device=device, dtype=torch.float32)
+            fut = io_pool.submit(_fetch_micro_u16, loader, step, 0, rank, world_size,
+                                 args.micro_batch, args.grad_accum)
             for micro_idx in range(args.grad_accum):
-                _srcs, rows = loader.get_batch(step, micro_idx, rank, world_size,
-                                               args.micro_batch, args.grad_accum)
-                data = torch.tensor([list(r) for r in rows], dtype=torch.long)
-                x = data[:, :-1].contiguous().to(device, non_blocking=True)
-                y = data[:, 1:].contiguous().to(device, non_blocking=True)
+                batch_u16 = fut.result()
+                if micro_idx + 1 < args.grad_accum:
+                    fut = io_pool.submit(_fetch_micro_u16, loader, step, micro_idx + 1, rank,
+                                         world_size, args.micro_batch, args.grad_accum)
+                data = batch_u16.to(device).long()
+                x = data[:, :-1].contiguous()
+                y = data[:, 1:].contiguous()
                 # DDP: only the last micro-batch of an accumulation window syncs
                 # gradients (intermediate ones use no_sync to save bandwidth).
                 sync_ctx = train_model.no_sync() if (distributed and micro_idx < args.grad_accum - 1) \
@@ -531,8 +620,8 @@ def main():
                             loss = chunked_cross_entropy(out["hidden"], model.emb.weight, y, args.ce_chunk_tokens)
                     (scaler.scale(loss / args.grad_accum) if scaler.is_enabled()
                      else loss / args.grad_accum).backward()
-                step_loss_sum += float(loss.detach().item())
-            step_loss = step_loss_sum / args.grad_accum
+                step_loss_sum += loss.detach().float()  # GPU-side accumulate: no per-micro .item() sync
+            step_loss = float(step_loss_sum.item()) / args.grad_accum
 
             if not math.isfinite(step_loss):
                 raise FloatingPointError(f"non-finite loss at step {step}: {step_loss}")
@@ -579,6 +668,7 @@ def main():
             print(f"[train] emergency save failed: {save_err!r}", flush=True)
         raise
     finally:
+        io_pool.shutdown(wait=False)
         _sdpa_cm.__exit__(None, None, None)
 
     save_checkpoint("leg_end_final")

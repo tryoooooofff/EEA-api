@@ -68,11 +68,20 @@ class LConfig:
         return cls(**{k: v for k, v in (d or {}).items() if k in keys})
 
 
-def rms_norm(x: torch.Tensor, eps: float) -> torch.Tensor:
+def rms_norm(x: torch.Tensor, eps: float, weight: torch.Tensor = None) -> torch.Tensor:
+    """RMSNorm.  Uses the fused kernel ``F.rms_norm`` (PyTorch >= 2.4) when
+    available -- the hand-written fp32 version launches ~7 elementwise kernels
+    and round-trips fp16<->fp32, which dominates HBM traffic on T4."""
+    if hasattr(F, "rms_norm"):
+        w = None
+        if weight is not None:
+            w = weight.to(x.dtype) if weight.dtype != x.dtype else weight
+        return F.rms_norm(x, (x.shape[-1],), w, eps)
     dtype = x.dtype
     xf = x.float()
     xf = xf * torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + eps)
-    return xf.to(dtype)
+    out = xf.to(dtype)
+    return out if weight is None else out * weight
 
 
 class RMSNorm(nn.Module):
@@ -82,7 +91,7 @@ class RMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return rms_norm(x, self.eps) * self.weight
+        return rms_norm(x, self.eps, self.weight)
 
 
 def build_rope(head_dim: int, max_seq_len: int, theta: float):
@@ -106,6 +115,28 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor):
     c = cos.view(1, 1, -1, hd // 2).float()
     s = sin.view(1, 1, -1, hd // 2).float()
     return torch.cat([x1 * c - x2 * s, x1 * s + x2 * c], dim=-1).to(dtype)
+
+
+_SLIDING_MASK_CACHE = {}
+
+
+def _sliding_add_mask(q_len, k_len, offset, window, dtype, device):
+    """Cached additive mask [1, 1, q_len, k_len] for a query chunk whose first
+    query sits ``offset`` positions after the first key: query i (absolute
+    t = i + offset) attends key j iff i + offset - window < j <= i + offset.
+    Float additive masks with k_len a multiple of 8 (q_len = window = 512 ->
+    k_len = 1024) are accepted by PyTorch's EFFICIENT_ATTENTION (Cutlass
+    FMHA); bool masks / odd k_len force a fallback to MATH."""
+    key = (q_len, k_len, offset, window, dtype, device)
+    mask = _SLIDING_MASK_CACHE.get(key)
+    if mask is None:
+        i = torch.arange(q_len, device=device).view(-1, 1)
+        j = torch.arange(k_len, device=device).view(1, -1)
+        valid = (j <= i + offset) & (j > i + offset - window)
+        mask = torch.full((1, 1, q_len, k_len), float("-inf"), dtype=dtype, device=device)
+        mask.masked_fill_(valid.view(1, 1, q_len, k_len), 0.0)
+        _SLIDING_MASK_CACHE[key] = mask
+    return mask
 
 
 class Attention(nn.Module):
@@ -133,6 +164,12 @@ class Attention(nn.Module):
         A query at absolute position t attends keys in (t-window, t].  Chunking
         the queries (<=512 per chunk) keeps each SDPA call's key span at most
         window+chunk_len, avoiding a full [T, T] attention matrix.
+
+        Chunk 0 (all keys within the window) uses plain is_causal=True.  Later
+        chunks start their key span at ``start - window`` (one extra, always
+        masked, key) so k_len = q_len + window = 1024 (a multiple of 8) and
+        pass a cached float additive mask -- both required for the T4
+        EFFICIENT_ATTENTION kernel (Cutlass FMHA) instead of the MATH fallback.
         """
         T = q.shape[2]
         if T <= window:
@@ -143,14 +180,15 @@ class Attention(nn.Module):
         for start in range(0, T, chunk):
             end = min(T, start + chunk)
             q_len = end - start
-            k_start = max(0, start - window + 1)
-            k_end = end  # keys after this chunk are in the future for all its queries
-            q_pos = torch.arange(start, end, device=q.device).view(-1, 1)
-            k_pos = torch.arange(k_start, k_end, device=q.device).view(1, -1)
-            mask = (k_pos <= q_pos) & (k_pos > q_pos - window)
+            if start == 0 and end <= window:
+                outs.append(self._global_attention(q[:, :, :end], k[:, :, :end], v[:, :, :end]))
+                continue
+            k_start = max(0, start - window)
+            k_len = end - k_start
+            mask = _sliding_add_mask(q_len, k_len, start - k_start, window, q.dtype, q.device)
             outs.append(F.scaled_dot_product_attention(
-                q[:, :, start:end], k[:, :, k_start:k_end], v[:, :, k_start:k_end],
-                attn_mask=mask.view(1, 1, q_len, k_end - k_start), is_causal=False))
+                q[:, :, start:end], k[:, :, k_start:end], v[:, :, k_start:end],
+                attn_mask=mask, is_causal=False))
         return torch.cat(outs, dim=2)
 
     def forward(self, x, cos, sin):
