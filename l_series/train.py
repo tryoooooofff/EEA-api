@@ -370,6 +370,8 @@ def main():
     else:
         amp_dtype = torch.float16  # T4: no bf16 tensor path, use fp16 + scaler
     scaler = torch.cuda.amp.GradScaler(enabled=(use_cuda and amp_dtype == torch.float16))
+    if hasattr(model, "set_cast_dtype"):
+        model.set_cast_dtype(amp_dtype)  # keep the residual stream + LM head CE in fp16/bf16
     log_print(f"[train] device={device} amp_dtype={amp_dtype} grad_scaler={scaler.is_enabled()} "
               f"grad_checkpointing={not args.no_grad_checkpointing} sdpa_backend={args.sdpa_backend}")
 

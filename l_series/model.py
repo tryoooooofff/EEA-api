@@ -238,6 +238,7 @@ class LSeriesLM(nn.Module):
         self.cfg = cfg or LConfig()
         cfg = self.cfg
         self.gradient_checkpointing = False
+        self._cast_dtype = None  # optional: cast embedding output to the AMP dtype (see set_cast_dtype)
         self.emb = nn.Embedding(cfg.vocab_size, cfg.d_model)
         self.blocks = nn.ModuleList([Block(cfg) for _ in range(cfg.n_layers)])
         for i, blk in enumerate(self.blocks):
@@ -264,6 +265,14 @@ class LSeriesLM(nn.Module):
     def set_gradient_checkpointing(self, enable: bool):
         self.gradient_checkpointing = bool(enable)
 
+    def set_cast_dtype(self, dtype):
+        """Cast the embedding output (and therefore the whole residual stream)
+        to the AMP dtype.  nn.Embedding is in autocast's fp32 list, so without
+        this the residual stream stays fp32 and every block/Linear casts it
+        back and forth; the LM head CE then runs as fp32 SGEMM instead of fp16
+        tensor cores.  train.py sets this to amp_dtype (fp16 on T4)."""
+        self._cast_dtype = dtype
+
     def _rope_for(self, T: int, device):
         if T <= self.rope_cos.shape[0]:
             return self.rope_cos[:T], self.rope_sin[:T]
@@ -275,6 +284,8 @@ class LSeriesLM(nn.Module):
         T = input_ids.shape[1]
         cos, sin = self._rope_for(T, input_ids.device)
         x = self.emb(input_ids)
+        if self._cast_dtype is not None and x.dtype != self._cast_dtype:
+            x = x.to(self._cast_dtype)
         for blk in self.blocks:
             if self.gradient_checkpointing and self.training and torch.is_grad_enabled():
                 x = _grad_checkpoint(blk, x, cos, sin, use_reentrant=False)
